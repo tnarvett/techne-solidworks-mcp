@@ -195,6 +195,7 @@ class Shop:
         if view is None:
             raise SolidWorksError("SolidWorks has no view of this document open.")
         if frames_folder:
+            frames_folder = os.path.expandvars(os.path.expanduser(frames_folder))
             os.makedirs(frames_folder, exist_ok=True)
             saved = []
             count = max(4, min(120, int(frames)))
