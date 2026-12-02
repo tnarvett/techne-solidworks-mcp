@@ -6,7 +6,7 @@ Techne is an extension of [hjbaard/SolidWorks-MCP](https://github.com/hjbaard/So
 
 <!-- mcp-name: io.github.tnarvett/techne-solidworks-mcp -->
 
-**157 tools total:** 88 from the original server and 69 from Techne.
+**160 tools total:** 88 from the original server and 72 from Techne.
 
 ## Requirements
 
@@ -65,11 +65,14 @@ Without the add-in, `watch_changes` has no journal of your manual edits. Every o
 | Mesh | `import_mesh` |
 | Working with a person | `ask_user`, `show_user`, `get_selection`, `point_at`, `undo_steps`, `undo_to`, `solidworks_session` (a panel can pause, stop and approve: `Docs/panel-link.md`) |
 | Tidy-up (preview first) | `finish_sketches`, `name_and_sort`, `fill_properties`, `make_parametric`, `check_part`, `save_shortcut`, `list_shortcuts` |
+| Shop floor | `check_machinability`, `explode_view`, `animate` |
 | Research | `record_observation`, `telemetry_summary` |
 
 One tool without an AI, from a terminal or a script: `solidworks-mcp call get_status` or
 `solidworks-mcp call add_box '{"width_mm": 40, "height_mm": 20, "depth_mm": 10}'` (or `@args.json`).
 `solidworks-mcp tools` lists every tool with its inputs as JSON, for a form or a script that builds calls.
+`solidworks-mcp worker <folder>` runs the calls a panel drops in a folder (`<id>.call.json` in, `<id>.out.json`
+out) in one process until it is idle for 10 minutes, so each button press skips starting Python again.
 It works on SolidWorks' active document and prints the result as JSON.
 
 The server's built-in guide (`solidworks://guide`) explains the conventions to the model. `src/solidworks_mcp/guide.md` has the Techne part at the end.

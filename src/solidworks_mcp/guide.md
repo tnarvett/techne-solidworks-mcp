@@ -464,3 +464,10 @@ At the end of a part, each with `preview=True` first (its `plan`), then `preview
 sketches, planes, key dimensions), `fill_properties`, `make_parametric` (driving sizes become global
 variables, then a change test) and `check_part` (a list of pass/fail checks). `save_shortcut`
 saves a sequence of tool calls for the person to run again without an AI.
+
+## Shop floor (0.24.0)
+
+- `check_machinability` before sending a part out: pick the machine and the sides you can clamp from;
+  it gives the fewest setups and each problem with its faces. `point_at` them for the person.
+- `explode_view` then `animate(kind="explode")` for an assembly; `animate(kind="spin")` for a quick
+  look all round, or `frames_folder` to save the turn as pictures.

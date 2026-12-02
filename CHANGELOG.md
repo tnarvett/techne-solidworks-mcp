@@ -3,6 +3,22 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.24.0] - 2026-12-02
+
+### Added
+- `check_machinability`: whether a mill (3-axis from the sides you allow, or 5-axis), a lathe or a
+  mill-turn can make the active part. Rays from each face toward each side say what the cutter
+  reaches, then the fewest setups, sharp inside corners and radii tighter than the cutter, depth
+  past the tools' reach, angled, deep and non-standard holes, thin walls, and on a lathe what is
+  not round about the axis. A verdict, the setups, the stock size and each issue with its faces.
+- `explode_view`: the active assembly's exploded view, made by SolidWorks' auto explode when it has
+  none; a multibody part's bodies moved out along their nearest axis. `spacing`, `collapse`.
+- `animate`: spin the part in its window (and put the view back), save the turn as PNG frames, or
+  pull an assembly's exploded view apart and back.
+- `solidworks-mcp worker <folder>`: one process that runs a panel's calls dropped in a folder until
+  it is idle for 10 minutes, so a button press no longer starts Python and reaches SolidWorks again
+  (seconds each).
+
 ## [0.23.0] — 2026-12-01
 
 ### Added

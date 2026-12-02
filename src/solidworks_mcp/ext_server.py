@@ -17,6 +17,7 @@ from .ext_eval import Evaluate
 from .ext_features import Features
 from .ext_mesh import Mesh
 from .ext_people import People
+from .ext_shop import Shop
 from .ext_tidy import Tidy
 from .ext_sketch import Sketch
 from .ext_topology import Topology
@@ -39,6 +40,7 @@ def register(mcp, call, session, worker, failure):
     mesh_tools = Mesh(core)
     people = People(core)
     tidy = Tidy(core, sk_tools)
+    shop = Shop(core)
     jobs = {}
     tools = {}
 
@@ -704,6 +706,37 @@ def register(mcp, call, session, worker, failure):
         the add-in with this CLSID is running. close / restart: refused while any document has
         unsaved changes; restart starts SolidWorks again outside this process."""
         return await run("solidworks_session", people.solidworks_session, action, addin)
+
+    # ------------------------------------------------------------------ shop floor (0.24.0)
+
+    @tool
+    async def explode_view(collapse: bool = False, spacing: float = 1.0) -> dict:
+        """Show the active assembly pulled apart: its exploded view, made by SolidWorks' auto explode
+        when it has none. A part with several bodies gets each body moved out along its nearest
+        axis. spacing scales the distances (2 = twice as far); collapse=True puts it back together."""
+        return await run("explode_view", shop.explode_view, collapse, spacing)
+
+    @tool
+    async def animate(kind: str = "spin", seconds: float = 4.0, turns: float = 1.0,
+                      frames_folder: str | None = None, frames: int = 36) -> dict:
+        """Animate the active document in its window. kind 'spin' turns it round (turns times in
+        `seconds`) and puts the view back; with frames_folder it saves that many PNG frames of the
+        turn instead. kind 'explode' pulls an assembly's exploded view apart and back together."""
+        return await run("animate", shop.animate, kind, seconds, turns, frames_folder, frames)
+
+    @tool
+    async def check_machinability(machine: str = "mill", sides: list | None = None, tool_diameter_mm: float = 3.0,
+                                  max_depth_mm: float | None = None, min_wall_mm: float | None = None,
+                                  lathe_axis: str | None = None) -> dict:
+        """Can a machine shop make the active part? machine: 'mill' (3-axis, from `sides`, default
+        ['+z', '-z']: two setups), '5-axis', 'lathe' or 'mill-turn'. Checks which faces the cutter
+        reaches from each side (rays toward it), the fewest setups, sharp inside corners and radii
+        tighter than tool_diameter_mm's cutter, depth past max_depth_mm, holes (angled, deep, not a
+        standard drill), walls under min_wall_mm, and on a lathe what is not round about the axis
+        (lathe_axis 'x'|'y'|'z', else the biggest cylinder's). Returns a verdict, the setups, the
+        stock size and each issue with its faces and where it is."""
+        return await run("check_machinability", shop.check_machinability, machine, sides, tool_diameter_mm,
+                         max_depth_mm, min_wall_mm, lathe_axis)
 
     # ------------------------------------------------------------------ tidy-up (0.23.0)
 

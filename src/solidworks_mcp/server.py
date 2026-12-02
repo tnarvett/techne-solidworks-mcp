@@ -8,8 +8,10 @@ rather than getting an opaque stack trace.
 
 import argparse
 import asyncio
+import contextlib
 import contextvars
 import inspect
+import os
 import sys
 import time
 from importlib import resources
@@ -1516,6 +1518,63 @@ def _call_once(tool: str | None, arguments: str, by_person: bool = False) -> int
     return 0 if not isinstance(result, dict) or result.get("ok", True) else 1
 
 
+def _serve_calls(folder: str, idle_s: float = 600.0) -> int:
+    """`solidworks-mcp worker <folder>`: run the tool calls a panel drops in `folder`, one after
+    another, until none comes for idle_s seconds. A call is <id>.call.json ({"tool", "args"});
+    its result goes to <id>.out.json. One process for a panel's buttons, instead of one per
+    press: each new process spends seconds starting Python and reaching SolidWorks. Calls run
+    as a person's (by_person), like `call --by-person`. worker.json holds this process's pid."""
+    import json
+    panel.BY_PERSON = True
+    os.makedirs(folder, exist_ok=True)
+    pid_file = os.path.join(folder, "worker.json")
+
+    def write(path, data):
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False, default=str)
+        os.replace(tmp, path)
+
+    write(pid_file, {"pid": os.getpid(), "started": time.time(), "version": __version__})
+    loop = asyncio.new_event_loop()
+    last = time.monotonic()
+    try:
+        while time.monotonic() - last < idle_s:
+            try:
+                calls = sorted(n for n in os.listdir(folder) if n.endswith(".call.json"))
+            except OSError:
+                calls = []
+            if not calls:
+                # quick right after a call (the next step of a shortcut), slower when idle
+                time.sleep(0.05 if time.monotonic() - last < 30 else 0.25)
+                continue
+            for name in calls:
+                path = os.path.join(folder, name)
+                try:
+                    with open(path, "r", encoding="utf-8-sig") as fh:
+                        request = json.load(fh)
+                    os.remove(path)
+                except (OSError, ValueError):
+                    continue  # half written: the next pass takes it
+                tool, args = request.get("tool"), request.get("args") or {}
+                if _worker is not None:
+                    try:  # the active document is the one meant, as for `call`
+                        _worker.submit(lambda: _session.run_automated(_session.adopt_active)).result()
+                    except Exception:  # noqa: BLE001
+                        pass
+                try:
+                    result = loop.run_until_complete(mcp._tool_manager.call_tool(tool, args, convert_result=False))
+                except Exception as exc:  # noqa: BLE001
+                    result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+                write(os.path.join(folder, name[:-len(".call.json")] + ".out.json"), result)
+                last = time.monotonic()
+    finally:
+        loop.close()
+        with contextlib.suppress(OSError):
+            os.remove(pid_file)
+    return 0
+
+
 def _list_tools() -> int:
     """`solidworks-mcp tools`: every tool's name, first line of its description and input schema."""
     import json
@@ -1532,9 +1591,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="solidworks-mcp", description="MCP server for a running SolidWorks.")
     parser.add_argument("--selftest", action="store_true",
                         help="check this machine's SolidWorks with a few small parts, print a report and exit")
-    parser.add_argument("command", nargs="?", choices=["call", "tools"],
+    parser.add_argument("command", nargs="?", choices=["call", "tools", "worker"],
                         help="call: run one tool without an AI and print its result as JSON; "
-                             "tools: list every tool with its inputs (JSON schema) as JSON")
+                             "tools: list every tool with its inputs (JSON schema) as JSON; "
+                             "worker <folder>: run the calls a panel drops in a folder until idle")
     parser.add_argument("tool", nargs="?", help="the tool to call (as listed by an MCP client)")
     parser.add_argument("arguments", nargs="?", default="{}",
                         help="the tool's arguments as one JSON object, or @file.json")
@@ -1548,6 +1608,10 @@ def main() -> None:
             sys.exit(_call_once(options.tool, options.arguments, options.by_person))
         if options.command == "tools":
             sys.exit(_list_tools())
+        if options.command == "worker":
+            if not options.tool:
+                parser.error("worker needs the folder to watch")
+            sys.exit(_serve_calls(options.tool))
         if not selftest:
             mcp.run()
         elif _worker is None:
