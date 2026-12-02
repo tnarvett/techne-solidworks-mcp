@@ -69,6 +69,7 @@ Without the add-in, `watch_changes` has no journal of your manual edits. Every o
 
 One tool without an AI, from a terminal or a script: `solidworks-mcp call get_status` or
 `solidworks-mcp call add_box '{"width_mm": 40, "height_mm": 20, "depth_mm": 10}'` (or `@args.json`).
+`solidworks-mcp tools` lists every tool with its inputs as JSON, for a form or a script that builds calls.
 It works on SolidWorks' active document and prints the result as JSON.
 
 The server's built-in guide (`solidworks://guide`) explains the conventions to the model. `src/solidworks_mcp/guide.md` has the Techne part at the end.

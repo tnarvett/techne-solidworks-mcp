@@ -57,4 +57,5 @@ solidworks-mcp call undo_steps "{\"count\": 1}"
 solidworks-mcp call name_and_sort @options.json
 ```
 
-Prints the result as JSON. Exit code 0 when it is ok.
+Prints the result as JSON. Exit code 0 when it is ok. `solidworks-mcp tools` prints every tool with
+its description and input schema, for a panel that builds a form for any tool.
