@@ -19,6 +19,10 @@ import math
 import os
 import re
 
+import pythoncom
+import win32com.client
+import win32com.client.dynamic
+
 from . import binding
 from .constants import SW_ANGULAR_DIMENSION as _SW_ANGULAR
 from .constants import SW_DIMENSION_DRIVING as _SW_DIMENSION_DRIVING
@@ -212,6 +216,81 @@ class Tidy:
                 out.append((dim, shown, v, r))
         return out
 
+    # The datum a machinist reads, in the plan's order: the feature the part locates on (the
+    # biggest circle: a bore), else the corner where the two longest edges meet; dimensions run
+    # from it (baseline), and the datum itself is located from the origin once.
+    def _datum(self, active):
+        """(kind, ISketchPoint, (u, v) mm) or None: the point to dimension the sketch from."""
+        circles, horizontal, vertical = [], [], []
+        for raw in active.GetSketchSegments() or ():
+            seg = binding.wrap(raw, self.core.mod.ISketchSegment)
+            if seg.ConstructionGeometry:
+                continue
+            kind = seg.GetType()
+            if kind == _SW_SKETCH_ARC:
+                arc = binding.wrap(raw, self.core.mod.ISketchArc)
+                if arc.IsCircle():
+                    circles.append((arc.GetRadius(), binding.wrap(arc.GetCenterPoint2(), self.core.mod.ISketchPoint)))
+            elif kind == 0:  # line
+                line = binding.wrap(raw, self.core.mod.ISketchLine)
+                a = binding.wrap(line.GetStartPoint2(), self.core.mod.ISketchPoint)
+                b = binding.wrap(line.GetEndPoint2(), self.core.mod.ISketchPoint)
+                dx, dy = b.X - a.X, b.Y - a.Y
+                length = math.hypot(dx, dy)
+                if length < 1e-9:
+                    continue
+                if abs(dy) / length < 1e-6:
+                    horizontal.append((length, a, b))
+                elif abs(dx) / length < 1e-6:
+                    vertical.append((length, a, b))
+        uv = lambda p: (round(m_to_mm(p.X), 4), round(m_to_mm(p.Y), 4))  # noqa: E731
+        if circles:
+            radius, centre = max(circles, key=lambda c: c[0])
+            return "the centre of the biggest hole (Ø" + num(m_to_mm(radius) * 2) + ")", centre, uv(centre)
+        if horizontal and vertical:
+            h = max(horizontal, key=lambda t: t[0])
+            v = max(vertical, key=lambda t: t[0])
+            for p in (h[1], h[2]):
+                for q in (v[1], v[2]):
+                    if math.hypot(p.X - q.X, p.Y - q.Y) < 1e-7:
+                        return "the corner of the two longest edges", p, uv(p)
+        return None
+
+    def _define_from_datum(self, name: str) -> dict:
+        """Relations first, then baseline dimensions from the datum (_datum), then the datum located
+        from the origin. Returns {ok, datum, status}."""
+        sk, active, _ = self.sk._open(sketch=name)
+        model = self.s._model
+        datum = None
+        try:
+            picked = self._datum(active)
+            sm = self.core.selmgr(model)
+            model.ClearSelection2(True)
+            data = binding.wrap(sm.CreateSelectData(), self.core.mod.ISelectData)
+            data.Mark = 6  # swAutodimMarkHorizontalDatum | swAutodimMarkVerticalDatum
+            if picked is not None and picked[1].Select4(False, data):
+                datum = picked
+            else:  # no bore and no corner: the origin
+                self.core.ext(model).SelectByID2("Point1@Origin", "EXTSKETCHPOINT", 0, 0, 0, False, 6, None, 0)
+            late = win32com.client.dynamic.Dispatch(model.SketchManager._oleobj_)
+            nothing = win32com.client.VARIANT(pythoncom.VT_DISPATCH, None)
+            late.FullyDefineSketch(1, True, 1023, True, 1, nothing, 1, nothing, 1, 1)
+            if datum is not None and active.GetConstrainedStatus() != _SW_FULLY_CONSTRAINED:
+                # the datum still floats: one horizontal and one vertical dimension from the origin
+                u, v = datum[2]
+                for add, at in ((model.AddHorizontalDimension2, (u / 2000.0, v / 1000.0 - 0.005)),
+                                (model.AddVerticalDimension2, (u / 1000.0 - 0.005, v / 2000.0))):
+                    model.ClearSelection2(True)
+                    self.core.ext(model).SelectByID2("Point1@Origin", "EXTSKETCHPOINT", 0, 0, 0, False, 0, None, 0)
+                    datum[1].Select4(True, None)
+                    add(at[0], at[1], 0)
+            status = active.GetConstrainedStatus()
+        finally:
+            model.ClearSelection2(True)
+            self.sk._close(sk)
+        return {"ok": status == _SW_FULLY_CONSTRAINED, "status": status,
+                "datum": datum[0] if datum else "the origin"}
+
     def finish_sketches(self, preview: bool = True, only_selected: bool = False, round_odd: bool = False) -> dict:
         model = self._part()
         plan, done, notes = [], [], []
@@ -229,21 +308,22 @@ class Tidy:
                 done.append({"say": say, "ok": True})
             if not loose:
                 continue
-            say = f"Fully define {feat.Name}"
             if preview:
-                plan.append({"say": say})
+                picked = self._datum(sketch)
+                plan.append({"say": f"Fully define {feat.Name} from {picked[0] if picked else 'the origin'}"})
                 continue
             try:
-                out = self.sk.sketch_fully_define(feat.Name)
-                done.append({"say": say, "ok": bool(out.get("fully_defined")),
-                             **({} if out.get("fully_defined") else {"detail": f"still {out.get('status')}"})})
+                out = self._define_from_datum(feat.Name)
+                say = f"Fully defined {feat.Name} from {out['datum']}"
+                done.append({"say": say, "ok": out["ok"], **({} if out["ok"] else {"detail": "still under defined"})})
             except SolidWorksError as exc:
-                done.append({"say": say, "ok": False, "detail": str(exc)})
+                done.append({"say": f"Fully define {feat.Name}", "ok": False, "detail": str(exc)})
         if preview:
             if not plan:
                 notes.append("Every sketch is already fully defined.")
-            notes.append("Dimensions are placed from the sketch origin (baseline), with horizontal, vertical, "
-                         "equal and other relations added first.")
+            notes.append("Relations first (horizontal, vertical, equal, …), then baseline dimensions from the "
+                         "datum: the biggest hole's centre, else the corner of the two longest edges; the "
+                         "datum is located from the origin once. Diameters for circles.")
             return {"ok": True, "preview": True, "plan": plan, "notes": notes}
         rebuilt = bool(model.ForceRebuild3(False))
         if not rebuilt:

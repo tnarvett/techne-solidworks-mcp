@@ -7,7 +7,9 @@ All notable changes to this project are documented here. This project follows
 
 ### Added
 - Tidy-up tools for the end of a part, each with `preview=True` first (a `plan`, nothing touched):
-  `finish_sketches` (fully define loose sketches; `round_odd` rounds 24.97 to 25), `name_and_sort`
+  `finish_sketches` (fully define loose sketches the way a machinist reads them: relations first,
+  then baseline dimensions from the datum — the biggest hole's centre, else the corner of the two
+  longest edges — and the datum located from the origin once; `round_odd` rounds 24.97 to 25), `name_and_sort`
   (features named for what they are — Boss_12, Hole_D10, Fillet_R3 — sketches after the feature
   they make, planes and axes after what they locate, key dimensions Depth/Dia/Radius; names someone
   chose stay), `fill_properties` (PartNo, Description, linked Material and Weight, DrawnBy, DrawnDate;
