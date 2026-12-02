@@ -7,9 +7,10 @@ the server before.
     python claude_config.py uninstall
 
 install:   every Claude Desktop config found gets a server entry that runs the wheel through uvx, or
-           with --exe the server installed as a uv tool (uv tool install <wheel>): its own
-           solidworks-mcp.exe starts without uvx's check on each start and holds no lock on uv's
-           cache, so `uv cache prune` can run while Claude Desktop is open. An entry that
+           with --exe the server's own solidworks-mcp.exe (the wheel installed in an environment of
+           its own: a venv, or uv tool install): it starts without uvx's check on each start and
+           holds no lock on uv's cache, so `uv cache prune` can run while Claude Desktop is open.
+           An entry that
            already runs solidworks-mcp (any version, any folder) is replaced in place, keeping its
            name; otherwise one named "solidworks" is added. Other servers and settings are kept.
            Each file is backed up first (<file>.techne-backup-<time>).
@@ -27,7 +28,7 @@ import sys
 import time
 
 MARK = re.compile(r"solidworks[-_]mcp", re.I)
-TECHNE = re.compile(r"solidworks_mcp-0\.2[1-9]|[\\/]bin[\\/]+solidworks-mcp(\.exe)?\"", re.I)
+TECHNE = re.compile(r"solidworks_mcp-0\.2[1-9]|[\\/](bin|Scripts)[\\/]+solidworks-mcp(\.exe)?\"", re.I)
 BACKUP = ".techne-backup-"
 
 
@@ -127,7 +128,7 @@ def main(argv=None) -> int:
     ap.add_argument("action", choices=["install", "uninstall"])
     ap.add_argument("--wheel")
     ap.add_argument("--command", default="uvx")
-    ap.add_argument("--exe", help="the server installed as a uv tool (solidworks-mcp.exe)")
+    ap.add_argument("--exe", help="the server's own solidworks-mcp.exe (the wheel installed in a venv)")
     a = ap.parse_args(argv)
     if a.action == "install":
         if a.exe and not os.path.exists(a.exe):

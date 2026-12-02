@@ -32,6 +32,10 @@ def test_install_as_a_uv_tool_runs_its_own_executable():
     assert names == ["solidworks"] and again["mcpServers"]["solidworks"]["args"][0] == "--from"
     gone, changed = cc.apply_uninstall(data, None)
     assert "solidworks" not in gone["mcpServers"] and changed == ["solidworks: removed"]
+    venv = r"C:\Users\x\AppData\Local\Tools\solidworks-mcp-0.24.0\Scripts\solidworks-mcp.exe"
+    data, _ = cc.apply_install(old, W, UVX, venv)
+    assert data["mcpServers"]["solidworks"] == {"command": venv, "args": []}
+    assert cc.apply_uninstall(data, None)[1] == ["solidworks: removed"]
 
 
 def test_install_keeps_other_servers_and_settings():
