@@ -18,6 +18,22 @@ def test_install_adds_entry_to_empty_config():
     assert data["mcpServers"]["solidworks"] == {"command": UVX, "args": ["--from", W, "solidworks-mcp"]}
 
 
+EXE = r"C:\Users\x\.local\bin\solidworks-mcp.exe"
+
+
+def test_install_as_a_uv_tool_runs_its_own_executable():
+    old = {"mcpServers": {"solidworks": cc.entry(W, UVX), "other": {"command": "o"}}}
+    data, names = cc.apply_install(old, W, UVX, EXE)
+    assert names == ["solidworks"]
+    assert data["mcpServers"]["solidworks"] == {"command": EXE, "args": []}
+    assert data["mcpServers"]["other"] == {"command": "o"}
+    # and back to uvx: the exe entry is recognised as Techne's
+    again, names = cc.apply_install(data, W, UVX)
+    assert names == ["solidworks"] and again["mcpServers"]["solidworks"]["args"][0] == "--from"
+    gone, changed = cc.apply_uninstall(data, None)
+    assert "solidworks" not in gone["mcpServers"] and changed == ["solidworks: removed"]
+
+
 def test_install_keeps_other_servers_and_settings():
     before = {"mcpServers": {"Roblox_Studio": {"command": "x", "args": ["--y"]}}, "globalShortcut": "Ctrl+Space"}
     data, _ = cc.apply_install(before, W, UVX)

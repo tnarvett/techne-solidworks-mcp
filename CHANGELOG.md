@@ -18,6 +18,9 @@ All notable changes to this project are documented here. This project follows
 - `solidworks-mcp worker <folder>`: one process that runs a panel's calls dropped in a folder until
   it is idle for 10 minutes, so a button press no longer starts Python and reaches SolidWorks again
   (seconds each).
+- `claude_config.py install --exe <solidworks-mcp.exe>`: point Claude Desktop at the server
+  installed as a uv tool (`uv tool install <wheel>`). It starts without uvx's check on each start
+  and holds no lock on uv's cache, so `uv cache prune` can tidy old builds while Claude is open.
 
 ## [0.23.0] — 2026-12-01
 
