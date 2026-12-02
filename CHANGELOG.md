@@ -15,6 +15,9 @@ All notable changes to this project are documented here. This project follows
   none; a multibody part's bodies moved out along their nearest axis. `spacing`, `collapse`.
 - `animate`: spin the part in its window (and put the view back), save the turn as PNG frames, or
   pull an assembly's exploded view apart and back.
+- `mesh_of_file`: a part's or assembly's shape as an STL without showing it (opened unseen and read
+  only, closed again), from SolidWorks' tessellation: SolidWorks' own STL export writes nothing for
+  a document that isn't in front. For previews and comparisons.
 - `solidworks-mcp worker <folder>`: one process that runs a panel's calls dropped in a folder until
   it is idle for 10 minutes, so a button press no longer starts Python and reaches SolidWorks again
   (seconds each).

@@ -17,6 +17,7 @@ from .ext_eval import Evaluate
 from .ext_features import Features
 from .ext_mesh import Mesh
 from .ext_people import People
+from .ext_files import Files
 from .ext_shop import Shop
 from .ext_tidy import Tidy
 from .ext_sketch import Sketch
@@ -41,6 +42,7 @@ def register(mcp, call, session, worker, failure):
     people = People(core)
     tidy = Tidy(core, sk_tools)
     shop = Shop(core)
+    files = Files(core)
     jobs = {}
     tools = {}
 
@@ -715,6 +717,14 @@ def register(mcp, call, session, worker, failure):
         when it has none. A part with several bodies gets each body moved out along its nearest
         axis. spacing scales the distances (2 = twice as far); collapse=True puts it back together."""
         return await run("explode_view", shop.explode_view, collapse, spacing)
+
+    @tool
+    async def mesh_of_file(path: str, out_path: str | None = None) -> dict:
+        """Save a part's or assembly's shape (.sldprt / .sldasm) as a binary STL in mm, without
+        showing it: opened unseen and read only when it isn't open already, closed again. For
+        previews and comparisons; out_path defaults to a new file in the temp folder. Returns the
+        STL's path, its triangle count and bounding box."""
+        return await run("mesh_of_file", files.mesh_of_file, path, out_path)
 
     @tool
     async def animate(kind: str = "spin", seconds: float = 4.0, turns: float = 1.0,

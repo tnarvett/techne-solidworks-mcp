@@ -6,7 +6,7 @@ Techne is an extension of [hjbaard/SolidWorks-MCP](https://github.com/hjbaard/So
 
 <!-- mcp-name: io.github.tnarvett/techne-solidworks-mcp -->
 
-**160 tools total:** 88 from the original server and 72 from Techne.
+**161 tools total:** 88 from the original server and 73 from Techne.
 
 ## Requirements
 
@@ -62,7 +62,7 @@ Without the add-in, `watch_changes` has no journal of your manual edits. Every o
 | Measuring | `measure`, `section_properties`, `mass_properties_about`, `check_geometry` |
 | Simulation | `sim_static`, `sim_frequency`, `sim_list`, `sim_delete` |
 | Topology | `topology_study`, `topology_sweep`, `topology_run`, `topology_views`, `topology_verify` |
-| Mesh | `import_mesh` |
+| Mesh | `import_mesh`, `mesh_of_file` |
 | Working with a person | `ask_user`, `show_user`, `get_selection`, `point_at`, `undo_steps`, `undo_to`, `solidworks_session` (a panel can pause, stop and approve: `Docs/panel-link.md`) |
 | Tidy-up (preview first) | `finish_sketches`, `name_and_sort`, `fill_properties`, `make_parametric`, `check_part`, `save_shortcut`, `list_shortcuts` |
 | Shop floor | `check_machinability`, `explode_view`, `animate` |
