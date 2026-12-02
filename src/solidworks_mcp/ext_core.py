@@ -31,24 +31,7 @@ VARIANT = win32com.client.VARIANT
 
 # --- storage -----------------------------------------------------------------
 
-def data_dir(*parts) -> str:
-    base = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "Techne", *parts)
-    os.makedirs(base, exist_ok=True)
-    return base
-
-
-def log_call(tool: str, result, ms: float) -> None:
-    """One line per tool call in %LOCALAPPDATA%\\Techne\\telemetry.jsonl."""
-    try:
-        ok = bool(result.get("ok", True)) if isinstance(result, dict) else True
-        entry = {"t": datetime.datetime.now().isoformat(timespec="seconds"), "tool": tool, "ok": ok,
-                 "ms": round(ms, 1)}
-        if not ok and isinstance(result, dict):
-            entry["error"] = str(result.get("error", ""))[:300]
-        with open(os.path.join(data_dir(), "telemetry.jsonl"), "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(entry) + "\n")
-    except Exception:  # noqa: BLE001 - telemetry must never break a tool
-        pass
+from .telemetry import data_dir, log_call  # noqa: E402,F401 - kept here for callers; pure Python since 0.21.4
 
 
 # --- values ------------------------------------------------------------------
@@ -905,24 +888,5 @@ class Core:
 
     @staticmethod
     def telemetry_summary(last: int = 1000) -> dict:
-        path = os.path.join(data_dir(), "telemetry.jsonl")
-        if not os.path.exists(path):
-            return {"ok": True, "calls": 0}
-        with open(path, "r", encoding="utf-8", errors="ignore") as fh:
-            lines = fh.readlines()[-last:]
-        stats = {}
-        for line in lines:
-            try:
-                e = json.loads(line)
-            except ValueError:
-                continue
-            s = stats.setdefault(e["tool"], {"calls": 0, "failed": 0, "ms": 0.0, "last_error": None})
-            s["calls"] += 1
-            s["ms"] += e.get("ms", 0)
-            if not e.get("ok", True):
-                s["failed"] += 1
-                s["last_error"] = e.get("error")
-        rows = [{"tool": k, "calls": v["calls"], "failed": v["failed"], "avg_ms": round(v["ms"] / v["calls"], 1),
-                 "last_error": v["last_error"]} for k, v in stats.items()]
-        rows.sort(key=lambda r: (-r["failed"], -r["calls"]))
-        return {"ok": True, "calls": len(lines), "tools": rows, "file": path}
+        from . import telemetry
+        return telemetry.summary(last)

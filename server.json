@@ -7,12 +7,12 @@
     "url": "https://github.com/tnarvett/techne-solidworks-mcp",
     "source": "github"
   },
-  "version": "0.21.0",
+  "version": "0.21.5",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "solidworks-mcp",
-      "version": "0.21.0",
+      "version": "0.21.5",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"

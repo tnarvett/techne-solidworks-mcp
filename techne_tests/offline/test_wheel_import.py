@@ -52,4 +52,4 @@ def test_wheel_lists_all_tools():
     src_init = open(os.path.join(HERE, "..", "..", "src", "solidworks_mcp", "__init__.py"), encoding="utf-8").read()
     assert solidworks_mcp.__version__ in src_init
     assert {"run_api_script", "topology_study", "topology_verify", "split_line", "sim_static"} <= names
-    assert len(tools) == 141
+    assert len(tools) == 143

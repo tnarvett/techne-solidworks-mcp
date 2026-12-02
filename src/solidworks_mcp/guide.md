@@ -388,7 +388,7 @@ a proven battery socket:
 
 
 
-## Techne tools (0.21.0)
+## Techne tools (0.21.1)
 
 Techne adds 52 tools to the base set. Use these before falling back to `run_api_script`.
 
@@ -418,6 +418,7 @@ Techne adds 52 tools to the base set. Use these before falling back to `run_api_
 - **Analysis preparation:** `split_line(sketch, faces)` projects a sketch onto faces so a washer patch or load footprint becomes its own face. It returns `face_at` specs to use in fixtures and loads.
 
 ### Check
+- `audit_assembly` sorts an open assembly's parts into missing (with the expected path), mesh_converted, clean_import, surface_only, partly_native and native. Run it first on a downloaded or inherited assembly to see what needs rebuilding; use `wait=False` on large ones.
 - `measure` and `section_properties` report area, I and J in mm⁴.
 - `check_geometry` and `mass_properties_about(cs)` cover body faults and inertia.
 - `sim_static` runs FEA and returns von Mises (MPa), displacement (mm) and factor of safety. Verify against a hand calculation: a 100 N axial load on a 10×10 mm bar gives 1 MPa. Load forms (totals, model axes):

@@ -25,6 +25,29 @@ _RELATIONS = {
 _SEG_TYPES = {0: "line", 1: "arc", 2: "ellipse", 3: "spline", 4: "text", 5: "parabola"}
 
 
+def normalize_sketch_items(items) -> list:
+    """sketch_relation / sketch_dimension items as a list of objects.
+
+    A bare segment name ("Line1") is taken as {"segment": "Line1"} and a single
+    item need not be wrapped in a list: both are what an agent writes first, and
+    they used to end in "AttributeError: 'str' object has no attribute 'get'".
+    """
+    if isinstance(items, (str, dict)):
+        items = [items]
+    out = []
+    for it in items or ():
+        if isinstance(it, str):
+            it = {"segment": it}
+        if not isinstance(it, dict):
+            raise SolidWorksError(
+                f"Each item is an object such as {{'segment': 'Line1'}}, {{'sketch_point': [10, 0]}}, "
+                f"{{'origin': true}} or a model entity spec (got {it!r}).")
+        out.append(it)
+    if not out:
+        raise SolidWorksError("items is empty: give 1-2 items such as {'segment': 'Line1'}.")
+    return out
+
+
 class Sketch:
     def __init__(self, core):
         self.c = core
@@ -258,6 +281,7 @@ class Sketch:
         model.ClearSelection2(True)
         sm = self.c.selmgr(model)
         segs = {binding.wrap(r, self.mod.ISketchSegment).GetName(): r for r in active.GetSketchSegments() or ()}
+        items = normalize_sketch_items(items)
         for i, it in enumerate(items):
             data = binding.wrap(sm.CreateSelectData(), self.mod.ISelectData)
             data.Mark = int(it.get("mark", 0))

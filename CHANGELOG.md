@@ -3,6 +3,41 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.21.5] — 2026-12-01
+
+### Fixed
+- After SolidWorks was closed and started again, `get_status` and `run_api_script` kept failing
+  ("The interface is unknown", "The RPC server is unavailable") until Claude Desktop was restarted.
+  Both now reattach to the running SolidWorks like every other tool, and 0x800706B5 ("The interface
+  is unknown", seen on SOLIDWORKS 2026 SP5.2) counts as a restarted SolidWorks. Verified live on
+  2026 SP5.2 across three SolidWorks restarts.
+
+## [0.21.4] — 2026-11-24
+
+### Added
+- `record_observation`: a research log of tool problems in `Documents\Techne\research\observations.jsonl`,
+  with categories, severity, a fingerprint per problem and a running count. Works while SolidWorks is busy.
+- Every tool result carries a `call_id`, also written to the call's line in `telemetry.jsonl` (with the
+  session, shortened arguments, an error class and the response size).
+- `telemetry_summary` reports failures by error class, time lost to timeouts, escape-hatch use, unused
+  tools, and observations ranked by count, severity and workaround cost.
+
+### Changed
+- `run_api_script` is logged and each script is kept in `Documents\Techne\research\scripts`.
+- Timeouts say what is actually wrong (a named dialog, SolidWorks still working, or neither) instead of
+  always blaming a dialog; a call made while an earlier one is stuck fails at once and says why.
+- `get_status` returns the executable, process id and how many SolidWorks are running, warns about a
+  second one, and answers at once while another call holds SolidWorks.
+- `sketch_relation` and `sketch_dimension` accept a bare segment name and a single item.
+- A feature that SolidWorks refuses reports its error and the sketch state at the failure.
+
+## [0.21.1 – 0.21.3] — 2026-11-17 to 2026-11-24
+
+Released as wheels from the daedalus PC during the CBR600RR pilot; their source is now in this repo.
+- The "enter dimension value" box is held closed only for each call and restored afterwards.
+- `audit_assembly` classifies the parts of an assembly (missing, mesh-converted, surface-only, clean
+  import, partly native, native) as a background job.
+
 ## [0.21.0] — 2026-11-16 (Techne)
 
 First release of the Techne extension, published as

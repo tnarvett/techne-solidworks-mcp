@@ -29,7 +29,7 @@ import pythoncom
 import win32com.client
 import win32gui
 
-from . import __version__, binding, free_sketch
+from . import __version__, binding, free_sketch, win_diag
 from .constants import (
     FEATURE_ERRORS,
     DRAWING_FORMATS,
@@ -177,6 +177,8 @@ class SolidWorksSession:
         self._quiet_depth = 0  # inside _quiet_ui
         self._reading = 0      # inside a tool that only reads (_reads_only)
         self._to_wake = []     # (document, [(object, property)]) to switch back on after it
+        self._guard_depth = 0  # inside automation()
+        self._dim_restore = False  # automation() switched the dimension box off; back on after
 
     # --- connection -----------------------------------------------------------
 
@@ -193,12 +195,52 @@ class SolidWorksSession:
         return self.get_status()
 
     def _configure_for_automation(self) -> None:
-        # Suppress the modal "enter dimension value" popup so an unattended run
-        # cannot deadlock waiting for a click. Best-effort.
+        # A connect inside a tool call (the first one, or after SolidWorks was
+        # restarted) holds the dimension box closed for the rest of that call.
+        self._dim_prompt_off()
+
+    @contextlib.contextmanager
+    def automation(self):
+        """Hold SolidWorks' "enter dimension value" box closed while a tool runs.
+
+        With it on, every dimension the API adds opens that modal box and the
+        call waits for a click that never comes. It is the user's own setting
+        for sketching by hand, so it is switched off only for the call and back
+        on after it (0.21.1; until then it was switched off for good on connect).
+        """
+        self._guard_depth += 1
         try:
-            self._sw.SetUserPreferenceToggle(SW_TOGGLE_INPUT_DIM_VAL_ON_CREATE, False)
+            self._dim_prompt_off()
+            yield
+        finally:
+            self._guard_depth -= 1
+            if not self._guard_depth and self._dim_restore:
+                self._dim_restore = False
+                try:
+                    if self._sw is not None:
+                        self._sw.SetUserPreferenceToggle(SW_TOGGLE_INPUT_DIM_VAL_ON_CREATE, True)
+                except pythoncom.com_error:
+                    pass  # SolidWorks went away mid-call: the setting stays as it was saved
+
+    def _dim_prompt_off(self) -> None:
+        """Inside automation(): switch the dimension box off if it is on, noting
+        that it goes back on at the end. Best-effort."""
+        if self._sw is None or not self._guard_depth:
+            return
+        try:
+            if self._sw.GetUserPreferenceToggle(SW_TOGGLE_INPUT_DIM_VAL_ON_CREATE):
+                self._sw.SetUserPreferenceToggle(SW_TOGGLE_INPUT_DIM_VAL_ON_CREATE, False)
+                self._dim_restore = True
         except pythoncom.com_error:
             pass
+
+    def run_automated(self, fn, *args, **kwargs):
+        """Run `fn` inside automation(), without run_guarded's roll back
+        (run_api_script, the selftest). Like every tool, it first reattaches to a
+        SolidWorks that was restarted (0.21.5; before, only run_guarded did)."""
+        self._reattach_if_gone()
+        with self.automation():
+            return fn(*args, **kwargs)
 
     def _revision(self):
         # On the early-bound wrapper RevisionNumber may come back as a property
@@ -286,10 +328,11 @@ class SolidWorksSession:
     # --- status ---------------------------------------------------------------
 
     def get_status(self) -> dict:
+        self._reattach_if_gone()  # 0.21.5: status after a SolidWorks restart reports the new one
         sw = self._ensure()
         active = binding.wrap(sw.ActiveDoc, self._mod.IModelDoc2)
         active_title = active.GetTitle() if active is not None else None
-        return {
+        status = {
             "ok": True,
             "connected": True,
             "server_version": __version__,
@@ -297,6 +340,24 @@ class SolidWorksSession:
             "active_document": active_title,
             "current_part": self._model.GetTitle() if self._model is not None else None,
         }
+        # Which SolidWorks this is (a PC can have two installed) and whether another one is
+        # running: a second, windowless SLDWORKS.exe locks files. Best-effort extras.
+        for key, read in (("executable", lambda: str(sw.GetExecutablePath())),
+                          ("process_id", lambda: int(sw.GetProcessID()))):
+            try:
+                status[key] = read()
+            except Exception:  # noqa: BLE001
+                pass
+        windows = win_diag.snapshot()
+        if windows:
+            status["solidworks_running"] = windows.get("instances")
+            if windows.get("instances", 0) > 1:
+                status["warning"] = (f"{windows['instances']} SolidWorks processes are running (pids "
+                                     f"{', '.join(map(str, windows['pids']))}); this server is attached to "
+                                     f"pid {status.get('process_id', '?')}. Close the other one: it can lock files.")
+            if windows.get("dialogs"):
+                status["open_dialogs"] = windows["dialogs"]
+        return status
 
     def describe_installation(self) -> dict:
         """What differs between SolidWorks installations: release, language,
@@ -842,13 +903,22 @@ class SolidWorksSession:
         except pythoncom.com_error:
             pass  # naming is best-effort; we read the real name back below
         rebuilt_ok = bool(self._model.ForceRebuild3(False))
-        return {
+        result = {
             "ok": True,
             "feature": feature.Name,
             "rebuild_ok": rebuilt_ok,
             **extra,
             "mass_properties": self.get_mass_properties()["mass_properties"],
         }
+        # A feature can exist and still carry an error or warning (What's Wrong): say so here,
+        # with SolidWorks' own code, instead of leaving it for a later rebuild_report.
+        try:
+            code, warning = feature.GetErrorCode2()
+            if code:
+                result["feature_error"] = self._error_entry(int(code), warning)
+        except Exception:  # noqa: BLE001 - best-effort: a COM oddity here must not fail the feature
+            pass
+        return result
 
     @staticmethod
     def _with_depth(result: dict, depth_mm) -> dict:
@@ -4073,8 +4143,13 @@ class SolidWorksSession:
 
         Every MCP tool call goes through here, so a refused or failed call leaves
         the part as it was: no stray sketch, which would also count in the
-        bounding box. A tool that switched documents is not rolled back.
+        bounding box. A tool that switched documents is not rolled back. The
+        dimension box is held closed for the call (automation()).
         """
+        with self.automation():
+            return self._run_guarded(fn, *args, **kwargs)
+
+    def _run_guarded(self, fn, *args, **kwargs):
         self._reattach_if_gone()
         snapshot = self._history_snapshot()
         busy = self._command_in_progress(True)
@@ -4082,19 +4157,58 @@ class SolidWorksSession:
             with self._quiet_ui():
                 return fn(*args, **kwargs)
         except SolidWorksError as exc:
+            text = str(exc)
+            if "(None)" in text or "returned None" in text:
+                # read before the roll back removes the sketch the call drew
+                context = self._failure_context()
+                if context:
+                    exc = SolidWorksError(f"{text} {context}")
             left = self._roll_back(snapshot)
             if left:
                 raise SolidWorksError(f"{exc} Could not remove what the call added: {', '.join(left)}.") from exc
-            raise
+            raise exc
         except Exception:
             self._roll_back(snapshot)
             raise
         finally:
             self._command_in_progress(busy)
 
+    def _failure_context(self) -> str:
+        """What SolidWorks holds at the moment a feature call came back empty.
+
+        A feature method that returns None made no feature, so there is no
+        error code to read (IFeature.GetErrorCode2 needs a feature). What can
+        be read is what the call was given: how many entities are selected,
+        and the newest sketch's contours and status. Never raises.
+        """
+        notes = []
+        try:
+            selmgr = binding.wrap(self._model.SelectionManager, self._mod.ISelectionMgr)
+            notes.append(f"{int(selmgr.GetSelectedObjectCount2(-1))} entities selected")
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            sketches = [f for f in self._history() if f.GetTypeName2() == "ProfileFeature"]
+            if sketches:
+                sketch = binding.wrap(sketches[-1].GetSpecificFeature2(), self._mod.ISketch)
+                closed = opened = 0
+                for raw in sketch.GetSketchContours() or ():
+                    is_closed = binding.wrap(raw, self._mod.ISketchContour).IsClosed
+                    if is_closed() if callable(is_closed) else is_closed:
+                        closed += 1
+                    else:
+                        opened += 1
+                status = sketch.GetConstrainedStatus()
+                notes.append(f"the newest sketch '{sketches[-1].Name}' has {closed} closed and {opened} open "
+                             f"contours and is {SKETCH_STATUSES.get(status, f'status {status}')}")
+        except Exception:  # noqa: BLE001
+            pass
+        return f"At the failure: {'; '.join(notes)}." if notes else ""
+
     # A link into a SolidWorks that is gone (restarted or closed): RPC server
     # unavailable, RPC call failed, object disconnected from its clients
-    _GONE_HRESULTS = {-2147023174, -2147023170, -2147417848}
+    # (0.21.5) and "The interface is unknown", which SOLIDWORKS 2026 SP5.2 answers after a restart
+    _GONE_HRESULTS = {-2147023174, -2147023170, -2147417848, -2147023179}
 
     def _reattach_if_gone(self) -> None:
         """Attach to the running SolidWorks when the one this server held was
@@ -4105,8 +4219,8 @@ class SolidWorksSession:
         try:
             self._sw.CommandInProgress
         except pythoncom.com_error as exc:
-            if exc.hresult not in self._GONE_HRESULTS:
-                raise
+            if getattr(exc, "hresult", None) not in self._GONE_HRESULTS:
+                return  # some other trouble: the call itself reports it
             self._sw = self._model = None
             self.connect()
 

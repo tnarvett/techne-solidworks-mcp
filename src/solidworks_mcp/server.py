@@ -8,12 +8,14 @@ rather than getting an opaque stack trace.
 
 import argparse
 import asyncio
+import inspect
 import sys
 import time
 from importlib import resources
 
 from mcp.server.fastmcp import FastMCP
 
+from . import __version__, telemetry, win_diag
 from .errors import SolidWorksError
 from .selftest import main as run_selftest
 
@@ -49,7 +51,9 @@ Pitfalls
 - add_mirror needs its plane where the copies land in material: add_box spans x 0..w, so mirror about offset_mm = w / 2, not x = 0.
 - SolidWorks' memory grows in long sessions: on a low-memory warning, save and restart SolidWorks (never during a run).
 
-Techne tools (0.21.0) reach the rest of SolidWorks: api_lookup / get_feature / modify_feature / create_feature / call_api for any native feature or API call; sketch_entities, extrude, revolve, sweep, add_helix for full modelling; checkpoint, run_recipe, rebuild_report, watch_changes for safe fast work; measure, section_properties, sim_static and topology_study (background job, then topology_views) to check and optimize. Prefer them to run_api_script.
+Every result carries a call_id. File what you learn about these tools (a call that "succeeded" but built the wrong thing, a workaround, a missing tool, a misleading error) with record_observation, giving that call_id as call_ref; telemetry_summary shows where the tooling fails. get_status answers even while SolidWorks is busy.
+
+Techne tools reach the rest of SolidWorks: api_lookup / get_feature / modify_feature / create_feature / call_api for any native feature or API call; sketch_entities, extrude, revolve, sweep, add_helix for full modelling; checkpoint, run_recipe, rebuild_report, watch_changes for safe fast work; measure, section_properties, sim_static and topology_study (background job, then topology_views) to check and optimize. Prefer them to run_api_script.
 
 Read the resource solidworks://guide for the full guide: recipes (holes, ribs, threads, patterns, assemblies), 3D printing, and reverse-engineering a part from a mesh.
 """
@@ -89,30 +93,36 @@ if sys.platform == "win32":
     _worker = ComWorker()
     _session = SolidWorksSession()
     _COM_ERROR = pythoncom.com_error
-    from .ext_core import log_call as _log_call
 else:
     _worker = None
     _session = _NoSolidWorks()
     _api_script = None
     _COM_ERROR = ()  # an empty tuple matches no exception
-    _log_call = None
+
+telemetry.set_env(server_version=__version__)
 
 
-async def _call(fn, *args, **kwargs) -> dict:
+async def _call(fn, *args, _tool: str | None = None, **kwargs) -> dict:
     """Run a session method on the COM thread and normalise errors to a result dict.
 
-    It runs guarded: a call that fails leaves the current part as it was.
+    It runs guarded: a call that fails leaves the current part as it was. Every
+    call gets a call id: it goes into the result (`call_id`) and into the
+    telemetry line, so an observation the agent files can point at the exact call.
     """
+    name = _tool or getattr(fn, "__name__", "?")
+    call_id = telemetry.new_call_id()
     start = time.perf_counter()
     try:
         if _worker is None:
             result = fn(*args, **kwargs)
         else:
-            result = await _worker.call(lambda: _session.run_guarded(fn, *args, **kwargs))
+            result = await _worker.call(lambda: _session.run_guarded(fn, *args, **kwargs), name)
     except Exception as exc:  # noqa: BLE001 - never leak a stack trace to the agent
-        result = _failure(exc)
-    if _log_call is not None:
-        _log_call(getattr(fn, "__name__", "?"), result, (time.perf_counter() - start) * 1000.0)
+        result = _failure(exc, fn)
+    telemetry.stamp(result, call_id)
+    if sys.platform == "win32":
+        telemetry.log_call(name, result, (time.perf_counter() - start) * 1000.0, call_id,
+                           telemetry.brief_args(fn, args, kwargs))
     return result
 
 
@@ -125,7 +135,12 @@ async def _call_without_solidworks(fn, *args) -> dict:
         return _failure(exc)
 
 
-def _failure(exc) -> dict:
+# What a tool raises when an argument has another shape than its code expects
+# (a string where an object goes, a missing key): the agent's fix is the shape.
+_SHAPE_ERRORS = (AttributeError, TypeError, KeyError, IndexError)
+
+
+def _failure(exc, fn=None) -> dict:
     """A failed call as the result dict the agent reads."""
     if isinstance(exc, SolidWorksError):
         return {"ok": False, "error": str(exc)}
@@ -135,13 +150,40 @@ def _failure(exc) -> dict:
         info = getattr(exc, "excepinfo", None)
         desc = info[2] if info and len(info) > 2 and info[2] else getattr(exc, "strerror", None)
         return {"ok": False, "error": f"SolidWorks COM error: {desc or exc}"}
+    if isinstance(exc, _SHAPE_ERRORS):
+        takes = ""
+        try:
+            takes = f" It takes {getattr(fn, '__name__', 'the tool')}{inspect.signature(fn)}." if fn else ""
+        except (TypeError, ValueError):
+            pass
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}. An argument probably has the wrong shape "
+                                      f"(a string where an object goes, or a missing key): check each one "
+                                      f"against the tool's description.{takes}"}
     return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
 
 @mcp.tool()
 async def get_status() -> dict:
-    """Report whether SolidWorks is reachable, its revision, this server's version, and the active/current part."""
-    return await _call(_session.get_status)
+    """Report whether SolidWorks is reachable, its revision, executable and process id, how many
+    SolidWorks are running, this server's version, and the active/current part. While an earlier
+    call still holds SolidWorks it answers at once with what SolidWorks is busy with (busy,
+    busy_with, busy_for_s) and what Windows shows: an open dialog, or a window that is not
+    responding because SolidWorks is still loading or rebuilding."""
+    busy = _worker.busy() if _worker is not None else None
+    if busy and busy["for_s"] > 3.0:
+        call_id = telemetry.new_call_id()
+        windows = win_diag.snapshot()
+        result = {"ok": True, "connected": True, "busy": True, "busy_with": busy["with"],
+                  "busy_for_s": busy["for_s"], "server_version": __version__, "windows": windows,
+                  "note": (win_diag.describe(windows) + " Other tools wait until this finishes; "
+                           "poll get_status, or job_status for a background job.").strip(),
+                  "call_id": call_id}
+        telemetry.log_call("get_status", result, 0.0, call_id, extra={"busy": True})
+        return result
+    result = await _call(_session.get_status)
+    if result.get("ok"):
+        telemetry.set_env(sw_revision=result.get("revision"))
+    return result
 
 
 @mcp.tool()
@@ -1309,7 +1351,7 @@ async def get_assembly_bounding_box() -> dict:
 
 @mcp.tool()
 async def run_api_script(code: str) -> dict:
-    """Run Python against the live SolidWorks API (local extension, 0.21.0).
+    """Run Python against the live SolidWorks API (local extension, 0.21.1).
 
     For anything the fixed tools cannot do -- drawings (views, section and
     auxiliary views, dimensions, notes, sheet size/scale, display styles),
@@ -1321,14 +1363,31 @@ async def run_api_script(code: str) -> dict:
     sel(name, typ, x, y, z, append, mark) = SelectByID2, views() = {name: IView}
     on the current sheet, VARIANT, pythoncom, math, os, json, time.
     print() output comes back in 'stdout'; set `result` to return a value.
-    Not rolled back on failure: check the result and fix forward.
+    Not rolled back on failure: check the result and fix forward. Each script is
+    kept in Documents\\Techne\\research\\scripts (script_sha): when you needed this
+    tool, file a NO-API record_observation saying which tool should exist.
     """
+    call_id = telemetry.new_call_id()
+    start = time.perf_counter()
     try:
         if _worker is None:
-            return _api_script.run(_session, code)
-        return await _worker.call(lambda: _api_script.run(_session, code))
+            result = _api_script.run(_session, code)
+        else:
+            result = await _worker.call(lambda: _session.run_automated(_api_script.run, _session, code),
+                                        "run_api_script")
     except Exception as exc:  # noqa: BLE001
-        return _failure(exc)
+        result = _failure(exc)
+    # Until 0.21.4 this tool was not logged at all, so the most telling signal (work no tool could
+    # do) was missing from telemetry. The script is kept: it is the prototype of the missing tool.
+    telemetry.stamp(result, call_id)
+    if sys.platform == "win32":
+        saved = telemetry.save_script(code)
+        if isinstance(result, dict):
+            result["script_sha"] = saved["script_sha"]
+        telemetry.log_call("run_api_script", result, (time.perf_counter() - start) * 1000.0, call_id,
+                           {"code": telemetry._brief(code), "lines": code.count("\n") + 1},
+                           {"script_sha": saved["script_sha"]})
+    return result
 
 
 if sys.platform == "win32":  # Techne tools: they need pywin32, so Windows only
@@ -1348,7 +1407,7 @@ def main() -> None:
         elif _worker is None:
             sys.exit(run_selftest(_session))
         else:
-            sys.exit(_worker.submit(lambda: run_selftest(_session)).result())
+            sys.exit(_worker.submit(lambda: _session.run_automated(run_selftest, _session)).result())
     finally:
         if _worker is not None:
             _worker.shutdown()

@@ -184,8 +184,52 @@ class Simulation:
         ret = res.GetReactionForcesAndMomentsWithSelections(0, None, 0, self._faces(specs))
         return [list(r) if isinstance(r, (tuple, list)) else r for r in (ret if isinstance(ret, tuple) else (ret,))]
 
+    # ------------------------------------------------------------------ mesh
+
+    _MESHERS = {"standard": 0, "curvature": 1, "blended": 2}
+
+    def _mesh(self, st, size: float, mesher: str = "auto") -> dict:
+        """Mesh a study. "standard": element size `size`, tolerance 5 %. "blended" / "curvature"
+        (curvature-based): max element `size`, min 5 % of it (what the plain CreateMesh call gives
+        when SOLIDWORKS' default mesher is blended, as in SW 2025). "auto" (default) tries blended,
+        then standard, then standard at 0.7x and 0.5x the size: blended fails on parts with sliver
+        faces where standard meshes them (CARRIER-L-07, 2026-11-23: blended code 8 at 0.3-0.6 mm,
+        standard 0.4 mm meshed, 248 k elements). The mesh is driven late-bound: the typed ICWMesh
+        wrapper's dispids are off in SW 2025 (NodeCount read back a value just written elsewhere)."""
+        raw = st.Mesh
+        mesh = dynamic.Dispatch(getattr(raw, "_oleobj_", raw))
+        mesher = (mesher or "auto").lower()
+        if mesher == "auto":
+            plan = [("blended", size), ("standard", size), ("standard", size * 0.7), ("standard", size * 0.5)]
+        elif mesher in self._MESHERS:
+            plan = [(mesher, size)]
+        else:
+            raise SolidWorksError("mesher is 'auto', 'standard', 'blended' or 'curvature'.")
+        tried, err = [], 0
+        for kind, s in plan:
+            try:
+                mesh.MesherType = self._MESHERS[kind]
+            except Exception:  # noqa: BLE001 - read-only in some states; CreateMesh still runs
+                pass
+            if kind == "standard":
+                err = st.CreateMesh(0, float(s), float(s) * 0.05)
+            else:
+                for k, v in (("MinElementsInCircle", 8), ("GrowthRatio", 1.4)):
+                    try:
+                        setattr(mesh, k, v)
+                    except Exception:  # noqa: BLE001
+                        pass
+                err = st.CreateMesh(0, float(s), float(s) * 0.05)
+            tried.append({"mesher": kind, "size_mm": round(s, 4), "code": int(err or 0)})
+            if not err:
+                return {"mesher": kind, "element_size_mm": round(s, 4), "nodes": int(mesh.NodeCount),
+                        "elements": int(mesh.ElementCount), "tried": tried}
+        raise SolidWorksError(f"Meshing failed (code {err}) after {tried}; the part likely has sliver faces or "
+                              "near-zero walls: defeature an FEA copy, or try a smaller element_size_mm.")
+
     def sim_static(self, fixtures: list, loads: list, study: str = "Static_Techne", material: str | None = None,
-                   element_size_mm: float | None = None, replace: bool = True, plot_path: str | None = None) -> dict:
+                   element_size_mm: float | None = None, replace: bool = True, plot_path: str | None = None,
+                   mesher: str = "auto") -> dict:
         """Run a linear static study. fixtures: [{"faces": [specs], "type": "fixed"|"immovable"|"roller"|"hinge"}].
         loads: see _apply_loads (normal or directional force, pressure, acceleration).
         Returns peak von Mises (MPa), max displacement (mm) and min factor of safety."""
@@ -202,17 +246,15 @@ class Simulation:
             raise SolidWorksError(f"Could not create the static study '{study}'.")
         self._apply_loads(cw, st, fixtures, loads)
         size = float(element_size_mm) if element_size_mm else self.default_element_mm()
-        tol = size * 0.05
-        err = st.CreateMesh(0, size, tol)
-        if err:
-            raise SolidWorksError(f"Meshing failed (code {err}); try a smaller element_size_mm.")
+        mesh_info = self._mesh(st, size, mesher)
+        size = mesh_info["element_size_mm"]
         err = st.RunAnalysis()
         if err:
             raise SolidWorksError(f"The analysis failed (code {err}); check fixtures and loads.")
         res = binding.wrap(st.Results, cw.ICWResults)
         stress = _first(res.GetMinMaxStress(9, 0, 1, None, 3))  # von Mises, N/mm^2
         disp = _first(res.GetMinMaxDisplacement(3, 1, None, 0))   # URES, mm
-        out = {"ok": True, "study": study, "element_size_mm": round(size, 4),
+        out = {"ok": True, "study": study, "element_size_mm": round(size, 4), "mesh": mesh_info,
                "von_mises_max_mpa": round(stress[3], 4), "von_mises_min_mpa": round(stress[1], 4),
                "displacement_max_mm": round(disp[3], 6)}
         try:
@@ -239,7 +281,7 @@ class Simulation:
             return None
 
     def sim_frequency(self, fixtures: list, modes: int = 5, study: str = "Modal_Techne", material: str | None = None,
-                      element_size_mm: float | None = None) -> dict:
+                      element_size_mm: float | None = None, mesher: str = "auto") -> dict:
         """Natural frequencies (Hz) of the part with the given fixtures."""
         if material:
             self.s.set_material(material)
@@ -252,8 +294,8 @@ class Simulation:
         opts.NoOfFrequencies = int(modes)
         self._apply_loads(cw, st, fixtures, [])
         size = float(element_size_mm) if element_size_mm else self.default_element_mm()
-        if st.CreateMesh(0, size, size * 0.05):
-            raise SolidWorksError("Meshing failed; try a smaller element_size_mm.")
+        mesh_info = self._mesh(st, size, mesher)
+        size = mesh_info["element_size_mm"]
         if st.RunAnalysis():
             raise SolidWorksError("The frequency analysis failed.")
         res = binding.wrap(st.Results, cw.ICWResults)
@@ -261,7 +303,7 @@ class Simulation:
         # four numbers per mode: mode number, rad/s, Hz, period s (live test: a 120 x 40 x 10 mm
         # 6061 plate fixed at both ends gave mode 1 at 3524 Hz; beam theory 3604 Hz without shear)
         modes_out = [{"mode": int(flat[i]), "hz": round(flat[i + 2], 3)} for i in range(0, len(flat) - 3, 4)]
-        return {"ok": True, "study": study, "element_size_mm": round(size, 4),
+        return {"ok": True, "study": study, "element_size_mm": round(size, 4), "mesh": mesh_info,
                 "frequencies_hz": [m["hz"] for m in modes_out], "modes": modes_out}
 
     def sim_list(self) -> dict:

@@ -1,4 +1,4 @@
-"""Registers the Techne tools (0.21.0) on the FastMCP server.
+"""Registers the Techne tools (0.21.1) on the FastMCP server.
 
 Every tool runs on the server's COM thread through the same guarded call as the
 base tools (a failed call removes what it added). Long Simulation runs can go to
@@ -11,7 +11,8 @@ import sys
 import time
 import uuid
 
-from .ext_core import Core, log_call
+from . import binding, ext_audit, telemetry
+from .ext_core import Core
 from .ext_eval import Evaluate
 from .ext_features import Features
 from .ext_mesh import Mesh
@@ -46,18 +47,30 @@ def register(mcp, call, session, worker, failure):
         return deco(fn) if fn is not None else deco
 
     async def run(name, fn, *args, **kwargs):
-        start = time.perf_counter()
-        result = await call(fn, *args, **kwargs)
-        log_call(name, result, (time.perf_counter() - start) * 1000.0)
-        return result
+        # `call` (the server's _call) gives the call its id and logs it once, under this tool's
+        # name. Until 0.21.4 it was logged here a second time, so Techne tools counted double.
+        return await call(fn, *args, _tool=name, **kwargs)
 
     def start_job(name, fn, *args, **kwargs):
         if worker is None:
             return {"ok": False, "error": "Background jobs need Windows and SolidWorks."}
         job = uuid.uuid4().hex[:8]
-        fut = worker.submit(lambda: session.run_guarded(fn, *args, **kwargs))
-        jobs[job] = {"tool": name, "future": fut, "started": time.time()}
-        return {"ok": True, "job": job, "status": "running",
+        call_id = telemetry.new_call_id()
+        started = time.perf_counter()
+        named = telemetry.brief_args(fn, args, kwargs)
+        fut = worker.submit(lambda: session.run_guarded(fn, *args, **kwargs), f"background job {name} ({job})")
+
+        def finished(done):  # a background job is logged when it ends, with how long it really took
+            try:
+                result = done.result()
+            except BaseException as exc:  # noqa: BLE001
+                result = failure(exc)
+            telemetry.log_call(name, result, (time.perf_counter() - started) * 1000.0, call_id, named,
+                               {"job": job})
+
+        fut.add_done_callback(finished)
+        jobs[job] = {"tool": name, "future": fut, "started": time.time(), "call_id": call_id}
+        return {"ok": True, "job": job, "status": "running", "call_id": call_id,
                 "note": "SolidWorks is busy until this finishes (other tools wait). Poll job_status(job)."}
 
     async def long_call(name, wait, fn, *args, **kwargs):
@@ -65,13 +78,16 @@ def register(mcp, call, session, worker, failure):
             return start_job(name, fn, *args, **kwargs)
         if worker is None:
             return await run(name, fn, *args, **kwargs)
+        call_id = telemetry.new_call_id()
         start = time.perf_counter()
         try:
-            fut = worker.submit(lambda: session.run_guarded(fn, *args, **kwargs))
+            fut = worker.submit(lambda: session.run_guarded(fn, *args, **kwargs), name)
             result = await asyncio.wait_for(asyncio.wrap_future(fut), _JOB_TIMEOUT_S)
         except Exception as exc:  # noqa: BLE001
             result = failure(exc)
-        log_call(name, result, (time.perf_counter() - start) * 1000.0)
+        telemetry.stamp(result, call_id)
+        telemetry.log_call(name, result, (time.perf_counter() - start) * 1000.0, call_id,
+                           telemetry.brief_args(fn, args, kwargs))
         return result
 
     # ------------------------------------------------------------------ core
@@ -194,9 +210,38 @@ def register(mcp, call, session, worker, failure):
 
     @tool
     async def telemetry_summary(last: int = 1000) -> dict:
-        """Calls, failures and average time per tool from the local telemetry log: where the
-        tooling is slow or failing, to improve it."""
-        return core.telemetry_summary(last)
+        """Where the tooling is slow, failing or missing, from the local logs: calls, failures
+        (by error class) and average time per tool; seconds lost to timeouts; the escape-hatch
+        rate (run_api_script + call_api); tools never used; and `research`, the filed observations
+        grouped by problem and ranked. Reads files only: it answers while SolidWorks is busy."""
+        return telemetry.summary(last)
+
+    @tool
+    async def record_observation(category: str, observed: str, severity: str = "S3", tool: str | None = None,
+                                 call_ref: str | None = None, part: str | None = None,
+                                 capability: str | None = None, fault: str = "unknown", confidence: str = "med",
+                                 kind: str = "obs", details: dict | None = None,
+                                 script: str | None = None) -> dict:
+        """File one research record about these tools, to improve them: something that broke, was
+        slow, needed a workaround, was missing, or went cleanly. It is appended to
+        Documents\\Techne\\research\\observations.jsonl and works while SolidWorks is busy.
+        category: FAIL (error, nothing done), SILENT (said ok, a check shows it was not), ERRMSG
+        (misleading error), SHAPE (argument format), STATE (COM, dialogs, locks, versions), NO-API
+        (needed run_api_script / call_api / the GUI), REPEAT (same 3+ calls again), SLOW, CONFUSE
+        (two tools looked alike), READBACK (had to screenshot or guess), INTENT (built, but fragile),
+        WISH, GOLDEN (clean verified path). severity: S1 session dead, S2 wrong result or escape hatch
+        needed, S3 worked after retries, S4 minor. fault: agent, tool, solidworks, environment, unknown.
+        observed: facts only. call_ref: the call_id of the result this is about; that call's tool,
+        arguments, error and time are attached from telemetry. part: its role, not a file path.
+        details: any of error_text, args, expected, actual, interpretation, proposal, expected_tool,
+        wished_signature {name, params, returns, errors}, nearest_tool, gap, gui_equivalent,
+        api_lookups, arg_attempts, ideal_error, error_actionable, repro, workaround {method,
+        extra_calls, minutes, human_needed}, recovery, sequence, varying_inputs, invariants,
+        export_ok. script: an escape-hatch script to keep with the record. kind 'session' or 'episode'
+        files a session-start or per-feature line instead (its fields in details). Returns the id and
+        `seen`: how often this same problem has been filed."""
+        return telemetry.record_observation(category, observed, severity, tool, call_ref, part, capability,
+                                            fault, confidence, kind, details, script)
 
     @tool
     async def run_recipe(steps: list, rollback_on_error: bool = True) -> dict:
@@ -204,6 +249,14 @@ def register(mcp, call, session, worker, failure):
         Stops at the first failure; with rollback_on_error the part goes back to how it was
         before the recipe. Returns each step's key results and the final mass properties."""
         server = sys.modules.get("solidworks_mcp.server")
+        recipe_id, recipe_start = telemetry.new_call_id(), time.perf_counter()
+
+        def logged(result):  # the recipe as one call; its steps are logged under their own ids
+            telemetry.stamp(result, recipe_id)
+            telemetry.log_call("run_recipe", result, (time.perf_counter() - recipe_start) * 1000.0, recipe_id,
+                               {"steps": [str(s.get("tool")) for s in steps][:40]})
+            return result
+
         taken = await call(core.checkpoint, "_recipe") if worker is not None else {"ok": False}
         out = []
         for i, step in enumerate(steps):
@@ -211,19 +264,22 @@ def register(mcp, call, session, worker, failure):
             fn = tools.get(name) or (getattr(server, name, None) if server else None)
             if fn is None or name == "run_recipe":
                 out.append({"step": i, "tool": name, "ok": False, "error": "unknown tool"})
-                break
+                return logged({"ok": False, "failed_step": i, "steps": out, "rolled_back": False,
+                               "error": f"step {i}: no tool named {name!r}."})
             result = await fn(**(step.get("args") or {}))
             brief = {k: v for k, v in result.items() if k in ("ok", "error", "feature", "sketch", "rebuild_ok",
-                                                              "feature_errors", "dimensions", "fully_defined")}
+                                                              "feature_errors", "feature_error", "dimensions",
+                                                              "fully_defined", "call_id")}
             out.append({"step": i, "tool": name, **brief})
             if not result.get("ok", True):
                 restored = None
                 if rollback_on_error and taken.get("ok"):
                     restored = await call(core.restore_checkpoint, "_recipe")
-                return {"ok": False, "failed_step": i, "steps": out,
-                        "rolled_back": bool(restored and restored.get("ok"))}
+                return logged({"ok": False, "failed_step": i, "steps": out,
+                               "error": f"step {i} ({name}) failed: {result.get('error', '')}"[:400],
+                               "rolled_back": bool(restored and restored.get("ok"))})
         final = await call(session.get_mass_properties)
-        return {"ok": True, "steps": out, "mass_properties": final.get("mass_properties")}
+        return logged({"ok": True, "steps": out, "mass_properties": final.get("mass_properties")})
 
     @tool
     async def job_status(job: str | None = None) -> dict:
@@ -231,7 +287,8 @@ def register(mcp, call, session, worker, failure):
         seconds, or the finished result. Without a job id, lists all."""
         def entry(key, j):
             fut = j["future"]
-            e = {"job": key, "tool": j["tool"], "elapsed_s": round(time.time() - j["started"], 1)}
+            e = {"job": key, "tool": j["tool"], "elapsed_s": round(time.time() - j["started"], 1),
+                 "call_id": j.get("call_id")}
             if not fut.done():
                 e["status"] = "running"
             else:
@@ -435,7 +492,7 @@ def register(mcp, call, session, worker, failure):
     @tool
     async def sim_static(fixtures: list, loads: list, study: str = "Static_Techne", material: str | None = None,
                          element_size_mm: float | None = None, plot_path: str | None = None,
-                         wait: bool = True) -> dict:
+                         wait: bool = True, mesher: str = "auto") -> dict:
         """Linear static FEA (SOLIDWORKS Simulation). fixtures: [{"faces": [specs], "type": "fixed"|
         "immovable"|"roller"|"hinge"}]. loads (totals, model axes): {"faces": [specs], "force_n": 500}
         normal into the faces; {"faces": [...], "force_n": [fx, fy, fz]} in a direction (N);
@@ -443,17 +500,20 @@ def register(mcp, call, session, worker, failure):
         part (gravity [0, -1, 0], a 3 g bump [0, -3, 0]). Returns peak von Mises MPa, max
         displacement mm, min factor of safety and reaction_force_n (total on the fixtures; it should
         be equal and opposite to the loads, a check that they went where intended). wait=false runs
-        it as a background job (job_status)."""
+        it as a background job (job_status). mesher: "auto" (blended curvature-based, then standard
+        at 1x / 0.7x / 0.5x size if that fails), "standard", "blended" or "curvature"; the result's
+        "mesh" says which one meshed and the element count."""
         return await long_call("sim_static", wait, sim.sim_static, fixtures, loads, study, material,
-                               element_size_mm, True, plot_path)
+                               element_size_mm, True, plot_path, mesher)
 
     @tool
     async def sim_frequency(fixtures: list, modes: int = 5, study: str = "Modal_Techne",
                             material: str | None = None, element_size_mm: float | None = None,
-                            wait: bool = True) -> dict:
-        """Natural frequencies (Hz) with the given fixtures (brackets, mounts, intake runners)."""
+                            wait: bool = True, mesher: str = "auto") -> dict:
+        """Natural frequencies (Hz) with the given fixtures (brackets, mounts, intake runners).
+        mesher as sim_static ("auto" falls back from blended to standard)."""
         return await long_call("sim_frequency", wait, sim.sim_frequency, fixtures, modes, study, material,
-                               element_size_mm)
+                               element_size_mm, mesher)
 
     @tool
     async def sim_list() -> dict:
@@ -543,6 +603,29 @@ def register(mcp, call, session, worker, failure):
         return await long_call("topology_verify", wait, sim.topology_verify, study, source_part, fixtures,
                                loads, material, element_size_mm)
 
+    # ------------------------------------------------------------------ audit
+
+    def _audit(threshold, open_parts):
+        sw = core.sw()
+        model = core.s._model
+        if model is None or int(model.GetType()) != 2:
+            raw = sw.ActiveDoc
+            model = binding.wrap(raw, core.mod.IModelDoc2) if raw is not None else None
+        if model is None or int(model.GetType()) != 2:
+            return {"ok": False, "error": "Open an assembly first (open_assembly)."}
+        return ext_audit.audit_assembly(sw, core.mod, model, threshold, open_parts)
+
+    @tool
+    async def audit_assembly(threshold_faces: int = 500, open_parts: bool = False, wait: bool = True) -> dict:
+        """Sort the open assembly's unique parts by how they were made: missing (with the path
+        SolidWorks expected), not_loaded, mesh_converted (an imported body with >= threshold_faces
+        faces: a mesh turned B-rep, rebuild it), surface_only, clean_import (imported, few faces:
+        usable as is), partly_native, native. Each part gives feature types, bodies, faces, file MB,
+        bounding box (mm) and instance count. open_parts opens lightweight/suppressed parts silently
+        to classify them. About 2 s per mesh part: on assemblies over ~50 parts pass wait=False and
+        poll job_status."""
+        return await long_call("audit_assembly", wait, _audit, threshold_faces, open_parts)
+
     # ------------------------------------------------------------------ mesh
 
     @tool
@@ -551,4 +634,8 @@ def register(mcp, call, session, worker, failure):
         mesh BREP solid/surface (to cut, fillet, Boolean). It becomes the current part."""
         return await run("import_mesh", mesh_tools.import_mesh, path, mode, units, mesh_brep)
 
+    try:  # every registered tool, so telemetry_summary can list the ones never used
+        telemetry.set_tool_names(t.name for t in mcp._tool_manager.list_tools())
+    except Exception:  # noqa: BLE001 - a private FastMCP attribute: do without it if it moves
+        telemetry.set_tool_names(tools)
     return tools
