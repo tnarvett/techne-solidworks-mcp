@@ -140,46 +140,83 @@ class People:
 
     # --- undo from step records ------------------------------------------------------------
 
-    def _steps(self, doc: str):
+    def _steps(self, doc: str, saved=None):
         """This document's undoable steps, newest first: telemetry lines with changes that were
         not undone yet (an undo writes the call ids it reversed). Only steps made in this
         SolidWorks process count: a new Part1 after a restart is another part with the same
-        title, and feature ids start over in it."""
+        title, and feature ids start over in it. Steps made under an earlier title of the same
+        part (Part2 before it was saved as shishi.SLDPRT) are its steps too (0.24.0).
+
+        `saved` (0.24.0): step records a panel kept inside the part file, from earlier sessions.
+        Feature ids are kept in the file, so these can be undone too; ids that now belong to a
+        different kind of feature are left alone (see _reverse)."""
         lines = telemetry._read(telemetry.telemetry_path(), 5000)
         try:
             pid = int(self.s._ensure().GetProcessID())
         except Exception:  # noqa: BLE001
             pid = None
+        names = self._titles(doc, lines, pid)
+        extra = [e for e in (saved or []) if isinstance(e, dict)]
         undone = set()
-        for e in lines:
+        for e in lines + extra:
             undone.update(e.get("undid") or [])
-        out = []
+        out, seen = [], set()
         for e in reversed(lines):
             ch = e.get("changes")
-            if not ch or ch.get("doc") != doc or not e.get("ok", True) or e.get("call_id") in undone:
+            if not ch or ch.get("doc") not in names or not e.get("ok", True) or e.get("call_id") in undone:
                 continue
             if ch.get("pid") != pid:
                 continue
-            if not (ch.get("added") or ch.get("renamed") or "equations_before" in ch):
-                continue  # it only deleted features: nothing here can bring them back
-            if e.get("tool") in ("undo_steps", "undo_to"):
+            if self._undoable(e, ch):
+                out.append(e)
+                seen.add(e.get("call_id"))
+        for e in extra:
+            ch = e.get("changes")
+            if not isinstance(ch, dict) or not e.get("call_id") or e.get("call_id") in seen:
                 continue
-            out.append(e)
+            if not e.get("ok", True) or e.get("call_id") in undone:
+                continue
+            if self._undoable(e, ch):
+                out.append(e)
+                seen.add(e.get("call_id"))
+        out.sort(key=lambda e: str(e.get("t") or ""), reverse=True)  # stable: same second keeps its order
         return out
 
-    def undo_steps(self, count: int = 1) -> dict:
+    @staticmethod
+    def _undoable(e: dict, ch: dict) -> bool:
+        if not (ch.get("added") or ch.get("renamed") or "equations_before" in ch):
+            return False  # it only deleted features: nothing here can bring them back
+        return e.get("tool") not in ("undo_steps", "undo_to")
+
+    @staticmethod
+    def _titles(doc: str, lines: list, pid) -> set:
+        """`doc` and the titles the same part had before in this SolidWorks process, from the
+        "retitled" records a Save As leaves (0.24.0)."""
+        names = {doc}
+        grew = True
+        while grew:
+            grew = False
+            for e in lines:
+                r = e.get("retitled")
+                if isinstance(r, dict) and r.get("pid") == pid and r.get("to") in names and r.get("from") \
+                        and r["from"] not in names:
+                    names.add(r["from"])
+                    grew = True
+        return names
+
+    def undo_steps(self, count: int = 1, saved: list | None = None) -> dict:
         """Reverse the last `count` steps made in the active part (features added, renamed,
         equations changed), newest first."""
         model = self._active()
         if int(model.GetType()) != _SW_DOC_PART:
             raise SolidWorksError("Undo by steps works on parts. For an assembly, restore a checkpoint.")
-        steps = self._steps(model.GetTitle())[:max(1, int(count))]
+        steps = self._steps(model.GetTitle(), saved)[:max(1, int(count))]
         return self._reverse(model, steps)
 
-    def undo_to(self, call_id: str) -> dict:
+    def undo_to(self, call_id: str, saved: list | None = None) -> dict:
         """Reverse every step in the active part made after (and including) `call_id`."""
         model = self._active()
-        steps = self._steps(model.GetTitle())
+        steps = self._steps(model.GetTitle(), saved)
         ids = [e.get("call_id") for e in steps]
         if call_id not in ids:
             raise SolidWorksError(f"No undoable step {call_id} in '{model.GetTitle()}'. "
@@ -202,6 +239,11 @@ class People:
             for added in reversed(ch.get("added", [])):
                 feat = self._feature_by_id(model, int(added["id"]))
                 if feat is None:
+                    continue
+                kind = added.get("type")
+                if kind and feat.GetTypeName2() != kind:
+                    # an id from another session that now names something else: never delete that
+                    notes.append(f"Left '{feat.Name}': it is not the {kind} that step made.")
                     continue
                 model.ClearSelection2(True)
                 if feat.Select2(False, 0):

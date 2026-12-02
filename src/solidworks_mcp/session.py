@@ -180,6 +180,7 @@ class SolidWorksSession:
         self._guard_depth = 0  # inside automation()
         self._dim_restore = False  # automation() switched the dimension box off; back on after
         self.last_changes = None  # what the last guarded call changed (0.22.0 step records)
+        self.last_retitle = None  # 0.24.0: {from, to, pid} when the last call saved the part under a new name
 
     # --- connection -----------------------------------------------------------
 
@@ -4189,12 +4190,15 @@ class SolidWorksSession:
         self._reattach_if_gone()
         snapshot = self._history_snapshot()
         self.last_changes = None
+        self.last_retitle = None
         step = self._step_snapshot()
+        model, title = self._model, self._title_of(self._model)
         busy = self._command_in_progress(True)
         try:
             with self._quiet_ui():
                 result = fn(*args, **kwargs)
             self.last_changes = self._step_changes(step)
+            self.last_retitle = self._retitled(model, title)
             return result
         except SolidWorksError as exc:
             text = str(exc)
@@ -4214,6 +4218,25 @@ class SolidWorksSession:
             self._command_in_progress(busy)
 
     # --- step records (0.22.0): what one call changed, so a panel can show it and undo it -----
+
+    @staticmethod
+    def _title_of(model):
+        try:
+            return model.GetTitle() if model is not None else None
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _retitled(self, model, title):
+        """{from, to, pid} when the call gave the same document a new title (a Save As: Part2 became
+        shishi.SLDPRT), else None. The steps made under the old title are this part's too. Never raises."""
+        now = self._title_of(model)
+        if not title or not now or now == title:
+            return None
+        try:
+            pid = int(self._sw.GetProcessID())
+        except Exception:  # noqa: BLE001
+            pid = None
+        return {"from": title, "to": now, "pid": pid}
 
     def _step_snapshot(self):
         """The current part's modelled features (id, name, type) and its equations, or None.

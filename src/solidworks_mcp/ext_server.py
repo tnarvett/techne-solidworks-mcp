@@ -689,17 +689,19 @@ def register(mcp, call, session, worker, failure):
         return await no_com("show_user", panel.show, title, text, items)
 
     @tool
-    async def undo_steps(count: int = 1) -> dict:
+    async def undo_steps(count: int = 1, saved: list | None = None) -> dict:
         """Undo your last `count` steps in the active part: deletes the features they added,
         renames back what they renamed and puts the equations back. A step that deleted a
         feature can't be reversed here (restore a checkpoint). Asks the person first when a
-        panel is open."""
-        return await run("undo_steps", people.undo_steps, count)
+        panel is open. saved: step records kept inside the part by a panel (earlier sessions)."""
+        return await run("undo_steps", people.undo_steps, count, saved)
 
     @tool
-    async def undo_to(call_id: str) -> dict:
-        """Undo every step in the active part back to and including the call with this call_id."""
-        return await run("undo_to", people.undo_to, call_id)
+    async def undo_to(call_id: str, saved: list | None = None) -> dict:
+        """Undo every step in the active part back to and including the call with this call_id.
+        Steps made before the part was saved under a new name count. saved: step records a panel
+        kept inside the part file, so steps from earlier sessions can be undone too."""
+        return await run("undo_to", people.undo_to, call_id, saved)
 
     @tool
     async def solidworks_session(action: str = "instances", addin: str | None = None) -> dict:

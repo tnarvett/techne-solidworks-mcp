@@ -25,6 +25,15 @@ All notable changes to this project are documented here. This project follows
   executable, the wheel installed in an environment of its own (a venv, or `uv tool install`). It
   starts without uvx's check on each start and holds no lock on uv's cache, so `uv cache prune`
   can tidy old builds while Claude is open.
+- Full auto from a panel: while presence.json says `"auto": true`, `ask_user` answers at once (make
+  the reasonable choice and say which) and deleting or undoing needs no OK. Pause and Stop still work.
+- Each call is filed under the run it belongs to: a panel that starts Claude for one message sets
+  `TECHNE_RUN`, and every telemetry line of that turn carries it as `run`.
+- A Save As leaves `retitled` {from, to, pid} on the call's line: Part2 saved as shishi.SLDPRT is
+  the same part, and `undo_steps` / `undo_to` reach the steps made under its old title.
+- `undo_steps` / `undo_to` take `saved`: step records a panel kept inside the part file, so steps
+  from an earlier session can be undone (feature ids are kept in the file). An id that now belongs to
+  a different kind of feature is left alone and named in `notes`.
 
 ## [0.23.0] — 2026-12-01
 

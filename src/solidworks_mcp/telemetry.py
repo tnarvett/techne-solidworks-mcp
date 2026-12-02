@@ -164,6 +164,13 @@ def stamp(result, call_id: str):
     return result
 
 
+def _run_id() -> str | None:
+    """TECHNE_RUN from the environment: a panel that starts Claude for one message sets it, so each
+    call is filed under the message that led to it. Letters, digits, - and _ only, 64 at most."""
+    value = os.environ.get("TECHNE_RUN", "").strip()
+    return value[:64] if value and re.fullmatch(r"[A-Za-z0-9_-]+", value[:64]) else None
+
+
 def log_call(tool: str, result, ms: float, call_id: str | None = None, args: dict | None = None,
              extra: dict | None = None) -> None:
     """One line per tool call in telemetry.jsonl. Never raises: telemetry must not break a tool."""
@@ -171,6 +178,9 @@ def log_call(tool: str, result, ms: float, call_id: str | None = None, args: dic
         ok = bool(result.get("ok", True)) if isinstance(result, dict) else True
         entry = {"v": SCHEMA, "t": datetime.datetime.now().isoformat(timespec="seconds"), "session": SESSION,
                  "call_id": call_id, "tool": tool, "ok": ok, "ms": round(ms, 1)}
+        run = _run_id()
+        if run:
+            entry["run"] = run  # 0.24.0: the panel message (one Claude turn) this call belongs to
         if tool in ESCAPE_HATCHES:
             entry["escape"] = True
         if args:

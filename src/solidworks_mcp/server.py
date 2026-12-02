@@ -134,7 +134,7 @@ async def _call(fn, *args, _tool: str | None = None, **kwargs) -> dict:
     call_id = telemetry.new_call_id()
     start = time.perf_counter()
     named = telemetry.brief_args(fn, args, kwargs)
-    changes = doc = None
+    changes = doc = retitle = None
     # 0.22.0: a person watching in a panel can pause or stop the tools, and approves
     # anything that throws work away. With no panel open both return None at once.
     held = await _held(name, named)
@@ -148,14 +148,15 @@ async def _call(fn, *args, _tool: str | None = None, **kwargs) -> dict:
                 def job():
                     out = _session.run_guarded(fn, *args, **kwargs)
                     title = getattr(_session, "current_title", None)
-                    return out, getattr(_session, "last_changes", None), title() if title else None
-                result, changes, doc = await _worker.call(job, name)
+                    return (out, getattr(_session, "last_changes", None), title() if title else None,
+                            getattr(_session, "last_retitle", None))
+                result, changes, doc, retitle = await _worker.call(job, name)
         except Exception as exc:  # noqa: BLE001 - never leak a stack trace to the agent
             result = _failure(exc, fn)
     telemetry.stamp(result, call_id)
     if sys.platform == "win32":
         telemetry.log_call(name, result, (time.perf_counter() - start) * 1000.0, call_id, named,
-                           _step_extra(name, named, result, changes, doc))
+                           _step_extra(name, named, result, changes, doc, retitle))
     return result
 
 
@@ -171,7 +172,7 @@ async def _held(name: str, named: dict):
         return None
 
 
-def _step_extra(name: str, named: dict, result, changes, doc=None) -> dict:
+def _step_extra(name: str, named: dict, result, changes, doc=None, retitle=None) -> dict:
     """What a panel shows for this call: a sentence, the document it worked on, and what
     changed in the part."""
     ok = bool(result.get("ok", True)) if isinstance(result, dict) else True
@@ -180,6 +181,8 @@ def _step_extra(name: str, named: dict, result, changes, doc=None) -> dict:
         extra["doc"] = doc
     if changes:
         extra["changes"] = changes
+    if retitle:
+        extra["retitled"] = retitle  # 0.24.0: saved under a new name; the old title's steps are this part's
     if isinstance(result, dict) and result.get("undid"):
         extra["undid"] = list(result["undid"])  # the steps an undo reversed: they are not undone twice
     if panel.BY_PERSON:

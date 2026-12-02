@@ -175,3 +175,116 @@ def test_a_call_clears_its_progress_when_it_ends_also_when_it_fails(monkeypatch)
     with pytest.raises(RuntimeError):
         asyncio.run(server._call_tool_noting_arguments("check_part", {}))
     assert cleared == [True]
+
+
+# --- 0.24.0: full auto, the run a call belongs to, Save As, steps kept in the part -----------
+
+def _present_auto(box):
+    (box / "presence.json").write_text(json.dumps({"panel": "test", "t": time.time(), "auto": True}))
+
+
+def test_full_auto_answers_at_once_and_asks_for_no_ok(box):
+    _present_auto(box)
+    assert panel.auto()
+    out = panel.ask("Which face gets the groove?", ["Engine side", "Throttle side"], timeout_s=5)
+    assert out["answered"] is False and out["auto"] is True and "Full auto" in out["note"]
+    assert panel.approve("delete_feature", {"name": "Boss"}, timeout_s=5) is None
+    assert not (box / "out").exists() or not list((box / "out").glob("*.json"))  # nothing posted
+    panel.set_hold("stop")
+    assert panel.gate("add_box")["stopped"]  # Stop still stops
+
+
+def test_each_call_is_filed_under_its_run(tmp_path, monkeypatch):
+    path = tmp_path / "telemetry.jsonl"
+    monkeypatch.setattr(telemetry, "telemetry_path", lambda: str(path))
+    monkeypatch.setenv("TECHNE_RUN", "r-20261202-1450-ab12")
+    telemetry.log_call("add_box", {"ok": True}, 5.0, "c-1", {})
+    monkeypatch.setenv("TECHNE_RUN", "bad id; rm")
+    telemetry.log_call("add_box", {"ok": True}, 5.0, "c-2", {})
+    monkeypatch.delenv("TECHNE_RUN")
+    telemetry.log_call("add_box", {"ok": True}, 5.0, "c-3", {})
+    lines = [json.loads(x) for x in path.read_text().splitlines()]
+    assert [x.get("run") for x in lines] == ["r-20261202-1450-ab12", None, None]
+
+
+def test_a_save_as_is_recorded_with_both_titles():
+    from types import SimpleNamespace
+    s = session_mod.SolidWorksSession.__new__(session_mod.SolidWorksSession)
+    s._sw = SimpleNamespace(GetProcessID=lambda: 200)
+    doc = SimpleNamespace(title="Part2")
+    doc.GetTitle = lambda: doc.title
+    assert s._retitled(doc, "Part2") is None
+    doc.title = "shishi_odoshi.SLDPRT"
+    assert s._retitled(doc, "Part2") == {"from": "Part2", "to": "shishi_odoshi.SLDPRT", "pid": 200}
+    assert s._retitled(None, "Part2") is None
+
+
+def _people(pid=200):
+    from types import SimpleNamespace
+    from solidworks_mcp import ext_people
+    p = ext_people.People.__new__(ext_people.People)
+    p.s = SimpleNamespace(_ensure=lambda: SimpleNamespace(GetProcessID=lambda: pid))
+    return p, ext_people
+
+
+def test_undo_follows_the_part_through_a_save_as(monkeypatch):
+    p, ext_people = _people()
+    lines = [
+        {"t": "2026-12-02T14:51:19", "call_id": "a", "tool": "add_box", "ok": True,
+         "changes": {"doc": "Part2", "pid": 200, "added": [{"id": 3, "type": "Extrusion"}]}},
+        {"t": "2026-12-02T14:52:31", "call_id": "s", "tool": "save_part", "ok": True, "doc": "shishi.SLDPRT",
+         "retitled": {"from": "Part2", "to": "shishi.SLDPRT", "pid": 200}},
+        {"t": "2026-12-02T14:53:00", "call_id": "b", "tool": "add_fillet", "ok": True,
+         "changes": {"doc": "shishi.SLDPRT", "pid": 200, "added": [{"id": 9, "type": "Fillet"}]}},
+        {"t": "2026-12-02T14:54:00", "call_id": "x", "tool": "add_box", "ok": True,  # another Part2, before a restart
+         "changes": {"doc": "Part2", "pid": 100, "added": [{"id": 3, "type": "Extrusion"}]}},
+    ]
+    monkeypatch.setattr(ext_people.telemetry, "_read", lambda path, n: lines)
+    assert [e["call_id"] for e in p._steps("shishi.SLDPRT")] == ["b", "a"]
+
+
+def test_steps_kept_in_the_part_count_once_and_in_time_order(monkeypatch):
+    p, ext_people = _people()
+    lines = [
+        {"t": "2026-12-02T15:00:00", "call_id": "now", "tool": "add_hole", "ok": True,
+         "changes": {"doc": "plate.SLDPRT", "pid": 200, "added": [{"id": 20, "type": "Cut"}]}},
+    ]
+    saved = [
+        {"t": "2026-11-30T10:00:00", "call_id": "old1", "tool": "add_box", "ok": True,
+         "changes": {"doc": "Part1", "pid": 7, "added": [{"id": 3, "type": "Extrusion"}]}},
+        {"t": "2026-11-30T10:05:00", "call_id": "old2", "tool": "add_fillet", "ok": True,
+         "changes": {"doc": "plate.SLDPRT", "pid": 7, "added": [{"id": 8, "type": "Fillet"}]}},
+        {"t": "2026-11-30T10:06:00", "call_id": "old3", "tool": "add_chamfer", "ok": True,
+         "changes": {"doc": "plate.SLDPRT", "pid": 7, "added": [{"id": 9, "type": "Chamfer"}]}},
+        {"t": "2026-11-30T10:07:00", "call_id": "u", "tool": "undo_steps", "ok": True, "undid": ["old3"]},
+        {"t": "2026-12-02T15:00:00", "call_id": "now", "tool": "add_hole", "ok": True,  # saved again: once
+         "changes": {"doc": "plate.SLDPRT", "pid": 200, "added": [{"id": 20, "type": "Cut"}]}},
+        "not a record",
+    ]
+    monkeypatch.setattr(ext_people.telemetry, "_read", lambda path, n: lines)
+    assert [e["call_id"] for e in p._steps("plate.SLDPRT", saved)] == ["now", "old2", "old1"]
+
+
+def test_an_id_that_now_names_another_kind_of_feature_is_left_alone():
+    from types import SimpleNamespace
+    p, ext_people = _people()
+    deleted, feats = [], []
+
+    def feat(fid, name, kind):
+        f = SimpleNamespace(Name=name)
+        f.GetID = lambda: fid
+        f.GetTypeName2 = lambda: kind
+        f.Select2 = lambda append, mark: (deleted.append(name) or True)
+        return f
+    feats += [feat(3, "Boss", "Extrusion"), feat(8, "Sketch7", "ProfileFeature")]
+    p.s._history = lambda: feats
+    p.core = SimpleNamespace(mod=SimpleNamespace(IModelDocExtension=lambda o: o))
+    model = SimpleNamespace(Extension=SimpleNamespace(DeleteSelection2=lambda o: True),
+                            ClearSelection2=lambda a: None, ForceRebuild3=lambda a: None)
+    steps = [{"call_id": "old2", "say": "Rounded the edges",
+              "changes": {"added": [{"id": 8, "name": "Fillet1", "type": "Fillet"}]}},
+             {"call_id": "old1", "say": "Made a block", "changes": {"added": [{"id": 3, "name": "Boss", "type": "Extrusion"}]}}]
+    out = p._reverse(model, steps)
+    assert deleted == ["Boss"]
+    assert any("Sketch7" in n for n in out["notes"])
+    assert out["undid"] == ["old2", "old1"]

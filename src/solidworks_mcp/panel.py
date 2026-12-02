@@ -5,6 +5,7 @@ pane inside SolidWorks, a window beside it, a phone. This module never assumes o
 is a mailbox of small JSON files in %LOCALAPPDATA%\\Techne\\panel:
 
   presence.json   written by a panel every few seconds while it is open: {"panel": "...", "t": epoch}
+                  (0.24.0: "auto": true while the person has full auto on: nothing waits for them)
   hold.json       written by a panel: {"state": "run" | "pause" | "stop", "t": epoch, "note": "..."}
   out/<id>.json   written here: a question or a note for the person
                   {"id", "kind": "ask" | "approve" | "show", "t", "expires", ...}
@@ -74,6 +75,17 @@ def _presence():
 def present() -> bool:
     """True while a panel is open (it wrote presence.json in the last 20 s)."""
     return _presence() is not None
+
+
+AUTO_NOTE = ("Full auto is on in the panel: the person asked you to work through the whole job without "
+             "stopping for them. Make the most reasonable choice yourself, say which one you made, and go on.")
+
+
+def auto() -> bool:
+    """True while a panel is open with full auto on (0.24.0): the person asked Claude to work through
+    without stopping, so questions answer at once with AUTO_NOTE and nothing waits for an OK."""
+    here = _presence()
+    return bool(here and here.get("auto") is True)
 
 
 def hold_state() -> str:
@@ -159,6 +171,8 @@ def ask(question: str, choices=None, pick=None, timeout_s: float = 300.0, contex
     if here is None:
         return {"ok": True, "answered": False, "panel": False,
                 "note": "No panel is open, so nobody saw this. Ask the person in the chat instead."}
+    if here.get("auto") is True:
+        return {"ok": True, "answered": False, "panel": True, "auto": True, "note": AUTO_NOTE}
     if here.get("asks") is False:
         return {"ok": True, "answered": False, "panel": True,
                 "note": "The person turned off questions in the panel. Ask in the chat instead."}
@@ -179,7 +193,10 @@ def ask(question: str, choices=None, pick=None, timeout_s: float = 300.0, contex
 
 def approve(tool: str, args: dict, timeout_s: float = 300.0):
     """None when `tool` may go ahead; otherwise the refusal to return. Asks only with a panel open."""
-    if BY_PERSON or tool not in DESTRUCTIVE or not present():
+    if BY_PERSON or tool not in DESTRUCTIVE:
+        return None
+    here = _presence()
+    if here is None or here.get("auto") is True:  # no panel, or the person chose full auto
         return None
     item_id = post("approve", {"tool": tool, "args": args,
                                "question": f"Claude wants to run {tool}. Allow it?"}, timeout_s)
