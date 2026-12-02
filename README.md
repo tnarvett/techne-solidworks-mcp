@@ -2,11 +2,11 @@
 
 Let Claude (or any MCP client) model, measure, simulate and check parts in **your own SolidWorks**.
 
-Techne is an extension of [hjbaard/SolidWorks-MCP](https://github.com/hjbaard/SolidWorks-MCP). It keeps all 88 of the original tools and adds 53 more, plus a small SolidWorks add-in. Most of the new tools reach native SolidWorks features: free-form sketches with relations and dimensions, extrude, revolve, sweep and helix, any feature by name, Simulation static and frequency studies, topology optimization, and checkpoints and rollback.
+Techne is an extension of [hjbaard/SolidWorks-MCP](https://github.com/hjbaard/SolidWorks-MCP). It keeps all 88 of the original tools and adds 69 more, plus a small SolidWorks add-in. Most of the new tools reach native SolidWorks features: free-form sketches with relations and dimensions, extrude, revolve, sweep and helix, any feature by name, Simulation static and frequency studies, topology optimization, and checkpoints and rollback.
 
 <!-- mcp-name: io.github.tnarvett/techne-solidworks-mcp -->
 
-**141 tools total:** 88 from the original server and 53 from Techne.
+**157 tools total:** 88 from the original server and 69 from Techne.
 
 ## Requirements
 
@@ -63,6 +63,13 @@ Without the add-in, `watch_changes` has no journal of your manual edits. Every o
 | Simulation | `sim_static`, `sim_frequency`, `sim_list`, `sim_delete` |
 | Topology | `topology_study`, `topology_sweep`, `topology_run`, `topology_views`, `topology_verify` |
 | Mesh | `import_mesh` |
+| Working with a person | `ask_user`, `show_user`, `get_selection`, `point_at`, `undo_steps`, `undo_to`, `solidworks_session` (a panel can pause, stop and approve: `Docs/panel-link.md`) |
+| Tidy-up (preview first) | `finish_sketches`, `name_and_sort`, `fill_properties`, `make_parametric`, `check_part`, `save_shortcut`, `list_shortcuts` |
+| Research | `record_observation`, `telemetry_summary` |
+
+One tool without an AI, from a terminal or a script: `solidworks-mcp call get_status` or
+`solidworks-mcp call add_box '{"width_mm": 40, "height_mm": 20, "depth_mm": 10}'` (or `@args.json`).
+It works on SolidWorks' active document and prints the result as JSON.
 
 The server's built-in guide (`solidworks://guide`) explains the conventions to the model. `src/solidworks_mcp/guide.md` has the Techne part at the end.
 

@@ -444,3 +444,23 @@ Techne adds 52 tools to the base set. Use these before falling back to `run_api_
 5. Call `topology_views(study)`. Each PNG is zoomed onto the part's bounding box and lists which model axes point right and up on screen; the caption gives the kept mass. Read the images.
 6. Build a clean parametric part that follows the load paths (sketch, extrude, loft, fillet), with globals for its key sizes.
 7. Call `topology_verify(study)` on the new part. It re-runs the recorded fixtures, loads, material and limits as a static study and reports each check (stress, FoS, displacement, frequency, mass target) as pass or fail. Iterate until all pass.
+
+### Working with a person watching
+A person may watch the tools from a panel in SolidWorks. Without one, these change nothing.
+- Every call is a step they see in plain words. They can pause or stop the tools: a result with
+  `stopped: true` means stop calling SolidWorks tools and tell them where you got to.
+- Tools that throw work away (`delete_feature`, `undo_steps`, `restore_checkpoint`, …) wait for
+  their OK in the panel; `declined: true` means they said no.
+- "This face", "the selected edge": `get_selection` gives what they selected, with a spec any tool takes.
+- To be sure you mean the same thing, `point_at` selects and zooms to it.
+- `ask_user(question, choices, pick='face')` lets them answer with a click in the model. With no
+  panel it answers at once with `answered: false`: ask in the chat instead.
+- `undo_steps(n)` / `undo_to(call_id)` take back your own steps in the part (features added,
+  renames, equations). A step that only deleted something can't be taken back that way.
+
+### Tidy up
+At the end of a part, each with `preview=True` first (its `plan`), then `preview=False`:
+`finish_sketches` (fully define loose sketches), `name_and_sort` (names for default-named features,
+sketches, planes, key dimensions), `fill_properties`, `make_parametric` (driving sizes become global
+variables, then a change test) and `check_part` (a list of pass/fail checks). `save_shortcut`
+saves a sequence of tool calls for the person to run again without an AI.
