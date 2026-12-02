@@ -459,6 +459,17 @@ class SolidWorksSession:
                 self._model = active
         return self._model.GetTitle() if self._model is not None else None
 
+    def follow_active(self) -> str | None:
+        """Make SolidWorks' active document the current one, whatever this session worked on before:
+        what a person's button press means (a panel's worker, which lives on between presses).
+        adopt_active only fills an empty session, so a worker kept its first document and switched
+        SolidWorks back to it on the next press."""
+        active = binding.wrap(self._ensure().ActiveDoc, self._mod.IModelDoc2)
+        if active is not None:
+            self._model = active
+            self._model_closed = False
+        return self._model.GetTitle() if self._model is not None else None
+
     def activate_document(self, title: str) -> dict:
         """Make an open document current again by its title (list_documents),
         also a new one that was never saved."""

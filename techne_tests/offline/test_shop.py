@@ -61,3 +61,19 @@ def test_the_worker_runs_dropped_calls_and_stops_when_idle(tmp_path, monkeypatch
     assert not (tmp_path / "a1.call.json").exists()
     t.join(5)
     assert done == [0] and not os.path.exists(tmp_path / "worker.json")
+
+
+def test_identical_issues_merge_with_their_faces_and_problems_come_first():
+    from solidworks_mcp.ext_shop import merge_issues, plural
+    reach = "Out of the cutter's reach from +z, -z: an undercut."
+    issues = [
+        {"kind": "deep_hole", "severity": "warn", "say": "deep", "faces": [9]},
+        {"kind": "unreachable", "severity": "error", "say": reach, "faces": [3], "at_mm": [1, 2, 3]},
+        {"kind": "unreachable", "severity": "error", "say": reach, "faces": [1]},
+        {"kind": "unreachable", "severity": "error", "say": reach, "faces": [3]},
+    ]
+    merged = merge_issues(issues)
+    assert [m["kind"] for m in merged] == ["unreachable", "deep_hole"]
+    assert merged[0]["faces"] == [1, 3] and merged[0]["count"] == 3 and merged[0]["at_mm"] == [1, 2, 3]
+    assert merged[1]["count"] == 1
+    assert plural(1, "problem") == "1 problem" and plural(15, "problem") == "15 problems" and plural(0, "thing") == "0 things"

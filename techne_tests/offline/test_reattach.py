@@ -67,3 +67,24 @@ def test_a_document_closed_in_solidworks_is_let_go_and_said_once(monkeypatch):
     assert calls == [] and s._model is None
     assert "was closed in SolidWorks" in s._no_document()
     assert s._no_document().startswith("No active document")
+
+
+def test_follow_active_moves_to_the_document_in_front(monkeypatch):
+    """A panel's worker lives on between presses: each press works on the document in front."""
+    s = session_mod.SolidWorksSession.__new__(session_mod.SolidWorksSession)
+
+    class Doc:
+        def __init__(self, title):
+            self.title = title
+
+        def GetTitle(self):
+            return self.title
+    part, assembly = Doc("Part1"), Doc("Assem1")
+    s._model, s._model_closed = part, True
+    s._mod = types.SimpleNamespace(IModelDoc2=object)
+    s._ensure = lambda: types.SimpleNamespace(ActiveDoc=assembly)
+    monkeypatch.setattr(session_mod.binding, "wrap", lambda obj, iface: obj)
+    assert s.adopt_active() == "Part1"  # adopt_active keeps what the session has
+    assert s.follow_active() == "Assem1" and s._model is assembly and s._model_closed is False
+    s._ensure = lambda: types.SimpleNamespace(ActiveDoc=None)
+    assert s.follow_active() == "Assem1"  # nothing in front: keeps its own

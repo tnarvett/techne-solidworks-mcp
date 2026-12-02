@@ -1558,8 +1558,8 @@ def _serve_calls(folder: str, idle_s: float = 600.0) -> int:
                     continue  # half written: the next pass takes it
                 tool, args = request.get("tool"), request.get("args") or {}
                 if _worker is not None:
-                    try:  # the active document is the one meant, as for `call`
-                        _worker.submit(lambda: _session.run_automated(_session.adopt_active)).result()
+                    try:  # the document the person is looking at is the one meant, press by press
+                        _worker.submit(lambda: _session.run_automated(_session.follow_active)).result()
                     except Exception:  # noqa: BLE001
                         pass
                 try:

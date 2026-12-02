@@ -86,6 +86,30 @@ def inside_corner(along_a, normal_b) -> bool:
     return _dot(along_a, normal_b) > 0.05
 
 
+def plural(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def merge_issues(issues: list) -> list:
+    """One entry for each problem that is the same everywhere (an undercut on 15 faces is one entry
+    with the 15 faces and count 15), problems first."""
+    out, seen = [], {}
+    for i in issues:
+        key = (i["kind"], i["severity"], i["say"])
+        if key in seen:
+            m = seen[key]
+            m["count"] += 1
+            if "faces" in i:
+                m["faces"] = sorted(set(m.get("faces", [])) | set(i["faces"]))
+            continue
+        m = dict(i)
+        m["count"] = 1
+        seen[key] = m
+        out.append(m)
+    out.sort(key=lambda m: 0 if m["severity"] == "error" else 1)
+    return out
+
+
 def ease(t: float) -> float:
     """Smooth start and stop for an animation, 0..1 -> 0..1. Pure."""
     t = min(1.0, max(0.0, t))
@@ -309,10 +333,11 @@ class Shop:
         errors = [i for i in issues if i["severity"] == "error"]
         result["verdict"] = ("Can be machined as set up" if not issues else
                              "Can be machined with care" if not errors else "Needs changes or another setup")
-        result["issues"] = issues
+        result["issues"] = merge_issues(issues)
         result["notes"] = notes
-        result["summary"] = (f"{result['verdict']}: {len(errors)} problem(s), "
-                             f"{len(issues) - len(errors)} thing(s) to watch.")
+        result["summary"] = (f"{result['verdict']}." if not issues else
+                             f"{result['verdict']}: {plural(len(errors), 'problem')}, "
+                             f"{plural(len(issues) - len(errors), 'thing')} to watch.")
         return result
 
     def _milling(self, body, faces, tris, sides, machine, tool_r, max_depth_mm, size, issue, result, notes):
@@ -366,8 +391,8 @@ class Shop:
             if len(missed) > 0.1 * len(got):
                 mid = [sum(c) / len(missed) for c in zip(*missed)]
                 issue("unreachable", "error",
-                      f"The cutter can't reach this face from {', '.join(names)}: an undercut, or hidden behind "
-                      "other material. Another setup, a 5-axis machine or a change to the shape.", [index], mid)
+                      f"Out of the cutter's reach from {', '.join(names)}: an undercut, or hidden behind other "
+                      "material. Another setup, a 5-axis machine or a change to the shape.", [index], mid)
         setups = fewest_setups(face_reach, names)
         result["setups"] = setups
         result["sides_tried"] = names
