@@ -9,6 +9,8 @@ is a mailbox of small JSON files in %LOCALAPPDATA%\\Techne\\panel:
   out/<id>.json   written here: a question or a note for the person
                   {"id", "kind": "ask" | "approve" | "show", "t", "expires", ...}
   in/<id>.json    written by the panel: the person's answer {"id", "answer": ..., "t"}
+  progress.json   written here while a long tool works through its parts (0.23.0):
+                  {"tool", "done", "total", "say", "t", "pid"}; removed when the call ends
 
 Rules, the same as HQ's terminal bridge: files are written under another name and renamed, so a
 reader never sees half a file; anything older than its expiry is ignored; nothing over 64 KB is
@@ -199,3 +201,36 @@ def show(title: str, text: str = "", items=None) -> dict:
         return {"ok": True, "shown": False, "panel": False, "note": "No panel is open; nothing was shown."}
     item_id = post("show", {"title": title, "text": text, "items": list(items or [])}, 600.0)
     return {"ok": True, "shown": True, "panel": True, "id": item_id}
+
+
+# --- progress (0.23.0) ---------------------------------------------------------------------
+_progress = {"last": 0.0, "wrote": False}
+
+
+def progress(tool: str, done: int, total: int, say: str = "") -> None:
+    """How far a long tool is, for a panel's progress bar: progress.json. Written at most five
+    times a second (the first and last always), and only while a panel is open."""
+    now = time.time()
+    if 0 < done < total and now - _progress["last"] < 0.2:
+        return
+    if not present():
+        return
+    _progress["last"] = now
+    try:
+        _write(os.path.join(folder(), "progress.json"),
+               {"tool": tool, "done": max(0, int(done)), "total": max(1, int(total)), "say": str(say)[:200],
+                "t": now, "pid": os.getpid()})
+        _progress["wrote"] = True
+    except OSError:
+        pass
+
+
+def clear_progress() -> None:
+    """When a call ends: removes progress.json if this process wrote one."""
+    if not _progress["wrote"]:
+        return
+    _progress["wrote"] = False
+    try:
+        os.remove(os.path.join(folder(), "progress.json"))
+    except OSError:
+        pass

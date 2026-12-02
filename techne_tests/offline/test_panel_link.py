@@ -144,3 +144,34 @@ def test_undo_only_sees_this_solidworks_process(monkeypatch):
     ]
     monkeypatch.setattr(ext_people.telemetry, "_read", lambda path, n: lines)
     assert [e["call_id"] for e in p._steps("Part1")] == ["a"]
+
+
+def test_progress_is_written_only_with_a_panel_open_and_cleared_after(box, monkeypatch):
+    monkeypatch.setattr(panel, "_progress", {"last": 0.0, "wrote": False})
+    panel.progress("check_part", 0, 8, "Rebuilding")
+    assert not (box / "progress.json").exists()
+    _present(box)
+    panel.progress("check_part", 0, 8, "Rebuilding")
+    data = json.loads((box / "progress.json").read_text())
+    assert (data["tool"], data["done"], data["total"], data["say"]) == ("check_part", 0, 8, "Rebuilding")
+    panel.progress("check_part", 1, 8, "Sketches")  # within 0.2 s: skipped
+    assert json.loads((box / "progress.json").read_text())["done"] == 0
+    panel.progress("check_part", 8, 8, "Done")  # the last one always lands
+    assert json.loads((box / "progress.json").read_text())["done"] == 8
+    panel.clear_progress()
+    assert not (box / "progress.json").exists()
+    panel.clear_progress()  # nothing written since: nothing to do
+
+
+def test_a_call_clears_its_progress_when_it_ends_also_when_it_fails(monkeypatch):
+    import asyncio
+    from solidworks_mcp import server
+    cleared = []
+    monkeypatch.setattr(panel, "clear_progress", lambda: cleared.append(True))
+
+    async def fails(name, arguments, *a, **k):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(server, "_call_tool", fails)
+    with pytest.raises(RuntimeError):
+        asyncio.run(server._call_tool_noting_arguments("check_part", {}))
+    assert cleared == [True]

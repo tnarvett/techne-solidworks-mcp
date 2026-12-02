@@ -411,3 +411,27 @@ def test_get_status_names_the_install_it_is_attached_to(session, monkeypatch):
     status = session.get_status()
     assert status["process_id"] == 20868 and status["executable"].endswith("SOLIDWORKS (2)")
     assert status["solidworks_running"] == 2 and "pid 20868" in status["warning"]
+
+
+def test_a_step_keeps_the_arguments_the_client_sent_to_replay_it(server):
+    def add_box(width_mm, height_mm, depth_mm, name="Block"):
+        return {"ok": True, "feature": name}
+
+    async def through_the_client():
+        token = server._CURRENT_CALL.set(("add_box", {"width_mm": 10, "height_mm": 20, "depth_mm": 30}))
+        try:
+            return await server._call(add_box, 10, 20, 30)
+        finally:
+            server._CURRENT_CALL.reset(token)
+
+    asyncio.run(through_the_client())
+    line, = _lines(telemetry.telemetry_path())
+    assert line["replay"] == {"tool": "add_box", "args": {"width_mm": 10, "height_mm": 20, "depth_mm": 30}}
+    assert "by_person" not in line
+
+
+def test_the_tools_command_lists_every_tool_with_its_inputs(server, capsys):
+    assert server._list_tools() == 0
+    tools = json.loads(capsys.readouterr().out)
+    box = next(t for t in tools if t["name"] == "add_box")
+    assert set(box["input_schema"]["required"]) == {"width_mm", "height_mm", "depth_mm"}

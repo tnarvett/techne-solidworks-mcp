@@ -8,6 +8,7 @@ rather than getting an opaque stack trace.
 
 import argparse
 import asyncio
+import contextvars
 import inspect
 import sys
 import time
@@ -59,6 +60,24 @@ Read the resource solidworks://guide for the full guide: recipes (holes, ribs, t
 """
 
 mcp = FastMCP("solidworks-mcp", instructions=INSTRUCTIONS)
+
+# 0.23.0: the arguments of the call being run, exactly as the client sent them, so a step record can
+# be replayed later (a shortcut made from what just happened). Set per call: a contextvar follows
+# the call into _call on the same task.
+_CURRENT_CALL = contextvars.ContextVar("techne_current_call", default=None)
+_call_tool = mcp._tool_manager.call_tool
+
+
+async def _call_tool_noting_arguments(name, arguments, *args, **kwargs):
+    token = _CURRENT_CALL.set((name, dict(arguments or {})))
+    try:
+        return await _call_tool(name, arguments, *args, **kwargs)
+    finally:
+        _CURRENT_CALL.reset(token)
+        panel.clear_progress()  # a long tool's progress bar ends with the call, also when it fails
+
+
+mcp._tool_manager.call_tool = _call_tool_noting_arguments
 
 
 @mcp.resource("solidworks://guide", name="guide", mime_type="text/markdown",
@@ -161,7 +180,26 @@ def _step_extra(name: str, named: dict, result, changes, doc=None) -> dict:
         extra["changes"] = changes
     if isinstance(result, dict) and result.get("undid"):
         extra["undid"] = list(result["undid"])  # the steps an undo reversed: they are not undone twice
+    if panel.BY_PERSON:
+        extra["by_person"] = True  # a person ran it from a panel button, not an AI
+    replay = _replay(name)
+    if replay:
+        extra["replay"] = replay
     return extra
+
+
+def _replay(name: str):
+    """{tool, args} of the call being logged, as the client sent them, when they are small enough
+    to keep (8 KB of JSON): what a shortcut needs to run the step again."""
+    current = _CURRENT_CALL.get()
+    if not current or current[0] != name:
+        return None
+    try:
+        import json
+        text = json.dumps(current[1], ensure_ascii=False)
+    except (TypeError, ValueError):
+        return None
+    return {"tool": name, "args": current[1]} if len(text) <= 8192 else None
 
 
 async def _call_without_solidworks(fn, *args) -> dict:
@@ -1478,13 +1516,25 @@ def _call_once(tool: str | None, arguments: str, by_person: bool = False) -> int
     return 0 if not isinstance(result, dict) or result.get("ok", True) else 1
 
 
+def _list_tools() -> int:
+    """`solidworks-mcp tools`: every tool's name, first line of its description and input schema."""
+    import json
+    tools = asyncio.run(mcp.list_tools())
+    out = [{"name": t.name, "description": (t.description or "").strip().split("\n")[0].strip(),
+            "input_schema": t.inputSchema} for t in sorted(tools, key=lambda t: t.name)]
+    sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+    return 0
+
+
 def main() -> None:
     """Entry point: run the MCP server over stdio, or the selftest with --selftest."""
     parser = argparse.ArgumentParser(prog="solidworks-mcp", description="MCP server for a running SolidWorks.")
     parser.add_argument("--selftest", action="store_true",
                         help="check this machine's SolidWorks with a few small parts, print a report and exit")
-    parser.add_argument("command", nargs="?", choices=["call"],
-                        help="call: run one tool without an AI and print its result as JSON")
+    parser.add_argument("command", nargs="?", choices=["call", "tools"],
+                        help="call: run one tool without an AI and print its result as JSON; "
+                             "tools: list every tool with its inputs (JSON schema) as JSON")
     parser.add_argument("tool", nargs="?", help="the tool to call (as listed by an MCP client)")
     parser.add_argument("arguments", nargs="?", default="{}",
                         help="the tool's arguments as one JSON object, or @file.json")
@@ -1496,6 +1546,8 @@ def main() -> None:
     try:
         if options.command == "call":
             sys.exit(_call_once(options.tool, options.arguments, options.by_person))
+        if options.command == "tools":
+            sys.exit(_list_tools())
         if not selftest:
             mcp.run()
         elif _worker is None:

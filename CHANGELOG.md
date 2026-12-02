@@ -18,6 +18,14 @@ All notable changes to this project are documented here. This project follows
   variable, a change test, saved).
 - `save_shortcut` / `list_shortcuts`: a sequence of tool calls saved as a draft in
   `Documents\Techne\shortcuts\drafts`, for a person to add and run again without an AI.
+- Every step record keeps the call's arguments as the client sent them (`replay: {tool, args}`, up to
+  8 KB), so a shortcut can be made from what just happened; a step run by a person from a panel is
+  marked `by_person`.
+- `solidworks-mcp tools` prints every tool with its description and input schema as JSON, for a
+  panel that builds a form for any tool.
+- `progress.json` in the panel mailbox while `finish_sketches`, `name_and_sort`, `make_parametric` or
+  `check_part` works through its parts (`{tool, done, total, say}`), for a progress bar; removed when
+  the call ends.
 
 ### Fixed
 - `sketch_fully_define` left a sketch away from the origin under defined: it passed no datum, so

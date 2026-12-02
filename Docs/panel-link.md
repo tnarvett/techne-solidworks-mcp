@@ -17,6 +17,7 @@ ignored.
 | `hold.json` | the panel | `{"state": "run" \| "pause" \| "stop", "t": <epoch s>, "note": "..."}` |
 | `out/<id>.json` | the tools | a question or note: `{"id", "kind", "t", "expires", ...}` |
 | `in/<id>.json` | the panel | the answer: `{"id", "answer", "t", "pick"?, "note"?}` |
+| `progress.json` | the tools, while a long tool works through its parts | `{"tool", "done", "total", "say", "t", "pid"}`, at most five times a second; removed when the call ends. `finish_sketches`, `name_and_sort`, `make_parametric` and `check_part` write it. |
 
 Kinds in `out`:
 

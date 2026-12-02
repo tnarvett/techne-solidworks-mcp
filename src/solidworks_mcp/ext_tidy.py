@@ -23,7 +23,7 @@ import pythoncom
 import win32com.client
 import win32com.client.dynamic
 
-from . import binding
+from . import binding, panel
 from .constants import SW_ANGULAR_DIMENSION as _SW_ANGULAR
 from .constants import SW_DIMENSION_DRIVING as _SW_DIMENSION_DRIVING
 from .constants import SW_FULLY_CONSTRAINED as _SW_FULLY_CONSTRAINED
@@ -294,7 +294,9 @@ class Tidy:
     def finish_sketches(self, preview: bool = True, only_selected: bool = False, round_odd: bool = False) -> dict:
         model = self._part()
         plan, done, notes = [], [], []
-        for feat in self._sketches(only_selected):
+        sketches = self._sketches(only_selected)
+        for i, feat in enumerate(sketches):
+            panel.progress("finish_sketches", i, len(sketches), feat.Name)
             sketch = binding.wrap(feat.GetSpecificFeature2(), self.core.mod.ISketch)
             loose = sketch.GetConstrainedStatus() != _SW_FULLY_CONSTRAINED
             odd = self._odd(feat) if round_odd else []
@@ -325,6 +327,7 @@ class Tidy:
                          "datum: the biggest hole's centre, else the corner of the two longest edges; the "
                          "datum is located from the origin once. Diameters for circles.")
             return {"ok": True, "preview": True, "plan": plan, "notes": notes}
+        panel.progress("finish_sketches", len(sketches), len(sketches), "Rebuilding")
         rebuilt = bool(model.ForceRebuild3(False))
         if not rebuilt:
             notes.append("The part did not rebuild cleanly afterwards: check_part names the feature.")
@@ -382,6 +385,11 @@ class Tidy:
                       dimensions: bool = True, folders: bool = False, properties: bool = False,
                       components: bool = True, style: str = "short") -> dict:
         model = self._part()
+        share = 100 if preview else 50  # looking takes the whole bar in a preview, half before renaming
+
+        def looked(k: int, say: str):
+            panel.progress("name_and_sort", share * k // 4, 100, say)
+        looked(0, "Features")
         style = "descriptive" if str(style).lower().startswith("desc") else "short"
         taken = {f.Name for f in self.core.all_features(model)}
         renames = []  # (feature, new name)
@@ -399,6 +407,7 @@ class Tidy:
                     new_name[feat.Name] = unique(name, taken)
                     renames.append((feat, new_name[feat.Name]))
             # sketches take the name of the feature they make
+            looked(1, "Sketches")
             for feat in feats:
                 if feat.GetTypeName2() not in ("ProfileFeature", "3DProfileFeature") or not is_default_name(feat.Name):
                     continue
@@ -410,6 +419,7 @@ class Tidy:
                 taken.discard(feat.Name)
                 renames.append((feat, unique(name, taken)))
         if planes:
+            looked(2, "Planes and axes")
             for feat in self._ref_geometry():
                 users = self._children(feat)
                 if not users:
@@ -425,6 +435,7 @@ class Tidy:
                 renames.append((feat, unique(name, taken)))
         dim_renames = []  # (dimension, full old name, new short name)
         if dimensions:
+            looked(3, "Dimensions")
             for feat in feats:
                 kind = feat.GetTypeName2()
                 used = {dim.Name for dim, _ in self._dims(feat)}
@@ -451,11 +462,14 @@ class Tidy:
                 notes.append("Everything already has a name someone chose.")
             return {"ok": True, "preview": True, "plan": plan, "notes": notes}
         done = []
+        count = max(1, len(renames) + len(dim_renames))
         for feat, name in renames:
+            panel.progress("name_and_sort", 50 + 50 * len(done) // count, 100, f"Renaming {feat.Name}")
             old = feat.Name
             feat.Name = name
             done.append({"say": f"{old} → {feat.Name}", "ok": feat.Name == name})
         for dim, old, name in dim_renames:
+            panel.progress("name_and_sort", 50 + 50 * len(done) // count, 100, f"Renaming {old}")
             dim.Name = name
             done.append({"say": f"{old} → {dim.GetNameForSelection()}", "ok": dim.Name == name})
         done.extend(self._apply_properties(model, prop_plan))
@@ -587,6 +601,8 @@ class Tidy:
 
     def make_parametric(self, preview: bool = True) -> dict:
         model = self._part()
+        parts = 1 if preview else 3
+        panel.progress("make_parametric", 0, parts, "Finding the driving sizes")
         chosen, more = self._candidates()
         notes = []
         if more:
@@ -599,8 +615,10 @@ class Tidy:
         if not chosen:
             return {"ok": True, "done": [], "summary": "Nothing to do.", "notes": ["Every driving size is already set by an equation."]}
         equations = [f'"{var}" = {v}' for _, var, v in chosen] + [f'"{full}" = "{var}"' for full, var, _ in chosen]
+        panel.progress("make_parametric", 1, parts, f"Writing {len(chosen)} variables")
         out = self.s.set_equations(equations)
         done = [{"say": f'"{var}" = {num(v)} drives {full}', "ok": True} for full, var, v in chosen]
+        panel.progress("make_parametric", 2, parts, "Change test")
         test = self._change_test([var for _, var, _ in chosen])
         done.append({"say": "Change test: every new variable 2 % bigger, rebuilt, put back", "ok": test["ok"],
                      **({"detail": test["detail"]} if test.get("detail") else {})})
@@ -635,19 +653,26 @@ class Tidy:
     def check_part(self) -> dict:
         model = self._part()
         checks = []
+
+        def checking(say: str):
+            panel.progress("check_part", len(checks), 8, say)
+        checking("Rebuilding")
         rebuilt = bool(model.ForceRebuild3(False))
         errors = [e for e in self.core.feature_errors(model) if not e["warning"]]
         warnings = [e for e in self.core.feature_errors(model) if e["warning"]]
         checks.append({"name": "Rebuilds without errors", "ok": rebuilt and not errors,
                        "detail": ", ".join(f"{e['feature']} ({e['error']})" for e in errors)
                        or (f"{len(warnings)} warnings" if warnings else "")})
+        checking("Sketches")
         loose = self.s._under_defined_sketches()
         checks.append({"name": "Sketches fully defined", "ok": not loose, "detail": ", ".join(loose[:8])})
+        checking("Material")
         try:
             material = binding.wrap(model, self.core.mod.IPartDoc).GetMaterialPropertyName2("", "")[1]
         except Exception:  # noqa: BLE001
             material = ""
         checks.append({"name": "Material set", "ok": bool(material), "detail": material or "none"})
+        checking("Geometry check")
         try:
             from .ext_eval import Evaluate
             geo = Evaluate(self.core).check_geometry()
@@ -655,14 +680,18 @@ class Tidy:
             checks.append({"name": "Geometry check", "ok": geo["clean"], "detail": f"{faults} faults" if faults else ""})
         except Exception as exc:  # noqa: BLE001
             checks.append({"name": "Geometry check", "ok": None, "detail": str(exc)[:120]})
+        checking("Equations")
         entries = self.s._equation_entries()
         broken = [e["equation"] for e in entries if e["broken"]]
         checks.append({"name": "Equations resolve", "ok": not broken, "detail": "; ".join(broken[:4])})
+        checking("Key sizes")
         loose_sizes, _ = self._candidates(limit=1000)
         checks.append({"name": "Key sizes in global variables", "ok": not loose_sizes,
                        "detail": f"{len(loose_sizes)} driving sizes have no variable" if loose_sizes else ""})
+        checking("Change test")
         test = self._change_test()
         checks.append({"name": "Change test", "ok": test["ok"], "detail": test.get("detail", "")})
+        checking("Saved")
         path = model.GetPathName()
         checks.append({"name": "Saved", "ok": bool(path) and not model.GetSaveFlag(),
                        "detail": "never saved" if not path else ("unsaved changes" if model.GetSaveFlag() else "")})
