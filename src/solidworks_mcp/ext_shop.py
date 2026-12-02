@@ -116,6 +116,15 @@ def ease(t: float) -> float:
     return t * t * (3 - 2 * t)
 
 
+def _fit(doc) -> None:
+    """Zoom to the whole model and redraw."""
+    try:
+        doc.ViewZoomtofit2()
+    except Exception:  # noqa: BLE001 - only the view
+        pass
+    doc.GraphicsRedraw2()
+
+
 class Shop:
     def __init__(self, core):
         self.core = core
@@ -143,8 +152,8 @@ class Shop:
             if collapse:
                 for view in views:
                     asm.ShowExploded2(False, view)
-                doc.GraphicsRedraw2()
-                return {"ok": True, "collapsed": True, "views": views}
+                _fit(doc)
+                return {"ok": True, "collapsed": True, "views": views, "summary": "Put the assembly back together."}
             made = False
             if not views:
                 if not asm.AutoExplode():
@@ -160,9 +169,9 @@ class Shop:
                         step.ExplodeDistance = float(step.ExplodeDistance) * float(spacing)
             if views:
                 asm.ShowExploded2(True, views[-1])
-            doc.GraphicsRedraw2()
+            _fit(doc)
             return {"ok": True, "view": views[-1] if views else None, "made": made, "steps": steps,
-                    "summary": f"{'Made and showed' if made else 'Showed'} the exploded view ({steps} steps)."}
+                    "summary": f"{'Made and showed' if made else 'Showed'} the exploded view ({plural(steps, 'step')})."}
         if kind == _PART:
             part = binding.wrap(doc, mod.IPartDoc)
             bodies = part.GetBodies2(_SOLID, True) or ()
@@ -197,7 +206,7 @@ class Shop:
             if views:
                 part.ShowExploded(True, views[-1])
             doc.ClearSelection2(True)
-            doc.GraphicsRedraw2()
+            _fit(doc)
             return {"ok": True, "view": views[-1] if views else None, "made": made,
                     "summary": f"{'Made and showed' if made else 'Showed'} the exploded view of {len(bodies)} bodies."}
         raise SolidWorksError("Open a part or an assembly: a drawing has no exploded view.")
@@ -231,7 +240,13 @@ class Shop:
                 panel.progress("animate", k + 1, count, f"Frame {k + 1} of {count}")
             return {"ok": True, "kind": "spin", "frames": len(saved), "folder": frames_folder,
                     "summary": f"Saved {len(saved)} frames of the part turning."}
+        # the whole model turns in sight, then the view goes back as it was: turned, panned, zoomed
         start = view.Orientation3
+        try:
+            pan, scale = view.Translation3, float(view.Scale2)
+        except Exception:  # noqa: BLE001
+            pan = scale = None
+        _fit(doc)
         steps = int(seconds * 30)
         step = 2 * math.pi * turns / steps
         began = time.perf_counter()
@@ -239,12 +254,17 @@ class Shop:
             for k in range(steps):
                 view.RotateAboutCenter(0.0, step)
                 doc.GraphicsRedraw2()
+                if k % 15 == 0:
+                    panel.progress("animate", k, steps, "Turning")
                 wait = began + (k + 1) * seconds / steps - time.perf_counter()
                 if wait > 0:
                     time.sleep(wait)
         finally:
             try:
                 view.Orientation3 = start
+                if pan is not None:
+                    view.Translation3 = pan
+                    view.Scale2 = scale
                 doc.GraphicsRedraw2()
             except Exception:  # noqa: BLE001 - the spin itself happened
                 pass
@@ -267,7 +287,10 @@ class Shop:
         asm.ShowExploded2(True, views[-1])
         frames = max(10, int(seconds * 12))
         try:
-            for k in list(range(frames + 1)) + list(range(frames, -1, -1)):
+            order = list(range(frames + 1)) + list(range(frames, -1, -1))
+            for n, k in enumerate(order):
+                if n % 6 == 0:
+                    panel.progress("animate", n, len(order), "Apart" if n <= frames else "Together")
                 f = ease(k / frames)
                 for s, d in zip(steps, full):
                     s.ExplodeDistance = d * f
@@ -279,7 +302,7 @@ class Shop:
             doc.EditRebuild3()
             doc.GraphicsRedraw2()
         return {"ok": True, "kind": "explode", "steps": len(steps),
-                "summary": f"Pulled the assembly apart and back together ({len(steps)} explode steps)."}
+                "summary": f"Pulled the assembly apart and back together ({plural(len(steps), 'explode step')})."}
 
     # --- machinability ------------------------------------------------------------------
 
