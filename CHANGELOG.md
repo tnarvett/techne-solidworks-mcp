@@ -3,6 +3,43 @@
 All notable changes to this project are documented here. This project follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.23.0] — 2026-12-01
+
+### Added
+- Tidy-up tools for the end of a part, each with `preview=True` first (a `plan`, nothing touched):
+  `finish_sketches` (fully define loose sketches; `round_odd` rounds 24.97 to 25), `name_and_sort`
+  (features named for what they are — Boss_12, Hole_D10, Fillet_R3 — sketches after the feature
+  they make, planes and axes after what they locate, key dimensions Depth/Dia/Radius; names someone
+  chose stay), `fill_properties` (PartNo, Description, linked Material and Weight, DrawnBy, DrawnDate;
+  filled ones stay), `make_parametric` (driving sizes become global variables, then a change test)
+  and `check_part` (rebuild errors, loose sketches, material, geometry, equations, sizes without a
+  variable, a change test, saved).
+- `save_shortcut` / `list_shortcuts`: a sequence of tool calls saved as a draft in
+  `Documents\Techne\shortcuts\drafts`, for a person to add and run again without an AI.
+
+### Fixed
+- `sketch_fully_define` left a sketch away from the origin under defined: it passed no datum, so
+  SolidWorks dimensioned the entities only to each other. The origin is the datum now (selected with
+  the horizontal and vertical datum marks). Verified on 2026 SP5.2.
+
+## [0.22.0] — 2026-12-01
+
+### Added
+- Working with a person watching (`Docs/panel-link.md`): a panel can pause or stop the tools, and is
+  asked before anything that throws work away (`delete_feature`, `undo_steps`, `restore_checkpoint`, …).
+  With no panel open every tool runs as before.
+- `ask_user` (choices, or a click on a face, edge, vertex or feature in the model), `show_user`,
+  `get_selection` (what the person has selected, with a spec any tool takes) and `point_at`
+  (select and zoom so the person sees what is meant).
+- Step records: each tool call's telemetry line has a plain sentence (`say`), the document it worked
+  on, and what it changed in the part (features added, removed and renamed by id, equations before and
+  after). `undo_steps` and `undo_to` reverse them; only steps made in the running SolidWorks count.
+- `solidworks_session`: list the running SolidWorks, load or unload an add-in, close or restart
+  SolidWorks (refused while a document has unsaved changes).
+- `solidworks-mcp call <tool> '<json>' | @file.json`: one tool from the command line, no AI. It works
+  on SolidWorks' active document; `--by-person` marks a call a person asked for directly (not held by
+  Pause or Stop, no OK needed).
+
 ## [0.21.5] — 2026-12-01
 
 ### Fixed

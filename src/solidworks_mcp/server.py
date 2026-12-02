@@ -15,7 +15,7 @@ from importlib import resources
 
 from mcp.server.fastmcp import FastMCP
 
-from . import __version__, telemetry, win_diag
+from . import __version__, panel, telemetry, win_diag
 from .errors import SolidWorksError
 from .selftest import main as run_selftest
 
@@ -112,18 +112,56 @@ async def _call(fn, *args, _tool: str | None = None, **kwargs) -> dict:
     name = _tool or getattr(fn, "__name__", "?")
     call_id = telemetry.new_call_id()
     start = time.perf_counter()
-    try:
-        if _worker is None:
-            result = fn(*args, **kwargs)
-        else:
-            result = await _worker.call(lambda: _session.run_guarded(fn, *args, **kwargs), name)
-    except Exception as exc:  # noqa: BLE001 - never leak a stack trace to the agent
-        result = _failure(exc, fn)
+    named = telemetry.brief_args(fn, args, kwargs)
+    changes = doc = None
+    # 0.22.0: a person watching in a panel can pause or stop the tools, and approves
+    # anything that throws work away. With no panel open both return None at once.
+    held = await _held(name, named)
+    if held is not None:
+        result = held
+    else:
+        try:
+            if _worker is None:
+                result = fn(*args, **kwargs)
+            else:
+                def job():
+                    out = _session.run_guarded(fn, *args, **kwargs)
+                    title = getattr(_session, "current_title", None)
+                    return out, getattr(_session, "last_changes", None), title() if title else None
+                result, changes, doc = await _worker.call(job, name)
+        except Exception as exc:  # noqa: BLE001 - never leak a stack trace to the agent
+            result = _failure(exc, fn)
     telemetry.stamp(result, call_id)
     if sys.platform == "win32":
-        telemetry.log_call(name, result, (time.perf_counter() - start) * 1000.0, call_id,
-                           telemetry.brief_args(fn, args, kwargs))
+        telemetry.log_call(name, result, (time.perf_counter() - start) * 1000.0, call_id, named,
+                           _step_extra(name, named, result, changes, doc))
     return result
+
+
+async def _held(name: str, named: dict):
+    """The refusal to return when the panel has paused or stopped the tools, or the
+    person declined this call; None to go ahead."""
+    try:
+        held = await asyncio.to_thread(panel.gate, name)
+        if held is None:
+            held = await asyncio.to_thread(panel.approve, name, named)
+        return held
+    except Exception:  # noqa: BLE001 - a broken mailbox never blocks a tool
+        return None
+
+
+def _step_extra(name: str, named: dict, result, changes, doc=None) -> dict:
+    """What a panel shows for this call: a sentence, the document it worked on, and what
+    changed in the part."""
+    ok = bool(result.get("ok", True)) if isinstance(result, dict) else True
+    extra = {"say": telemetry.say(name, named, ok)}
+    if doc:
+        extra["doc"] = doc
+    if changes:
+        extra["changes"] = changes
+    if isinstance(result, dict) and result.get("undid"):
+        extra["undid"] = list(result["undid"])  # the steps an undo reversed: they are not undone twice
+    return extra
 
 
 async def _call_without_solidworks(fn, *args) -> dict:
@@ -1369,12 +1407,20 @@ async def run_api_script(code: str) -> dict:
     """
     call_id = telemetry.new_call_id()
     start = time.perf_counter()
+    doc = None
+    held = await _held("run_api_script", {})
+    if held is not None:
+        telemetry.stamp(held, call_id)
+        return held
     try:
         if _worker is None:
             result = _api_script.run(_session, code)
         else:
-            result = await _worker.call(lambda: _session.run_automated(_api_script.run, _session, code),
-                                        "run_api_script")
+            def job():
+                out = _session.run_automated(_api_script.run, _session, code)
+                title = getattr(_session, "current_title", None)
+                return out, title(active=True) if title else None
+            result, doc = await _worker.call(job, "run_api_script")
     except Exception as exc:  # noqa: BLE001
         result = _failure(exc)
     # Until 0.21.4 this tool was not logged at all, so the most telling signal (work no tool could
@@ -1386,7 +1432,9 @@ async def run_api_script(code: str) -> dict:
             result["script_sha"] = saved["script_sha"]
         telemetry.log_call("run_api_script", result, (time.perf_counter() - start) * 1000.0, call_id,
                            {"code": telemetry._brief(code), "lines": code.count("\n") + 1},
-                           {"script_sha": saved["script_sha"]})
+                           {"script_sha": saved["script_sha"], **({"doc": doc} if doc else {}),
+                            "say": telemetry.say("run_api_script", {}, bool(result.get("ok", True))
+                                                 if isinstance(result, dict) else True)})
     return result
 
 
@@ -1395,13 +1443,59 @@ if sys.platform == "win32":  # Techne tools: they need pywin32, so Windows only
     _ext_server.register(mcp, _call, _session, _worker, _failure)
 
 
+def _call_once(tool: str | None, arguments: str, by_person: bool = False) -> int:
+    """`solidworks-mcp call <tool> '<json>'`: one tool, no AI, the result as JSON on stdout.
+    What a panel's buttons and shortcuts run. Exit code 0 when the result is ok.
+    It works on SolidWorks' active document. by_person (--by-person): a person asked for
+    this call, so Pause and Stop don't hold it and it needs no OK in a panel."""
+    import json
+    panel.BY_PERSON = bool(by_person)
+    if not tool:
+        print(json.dumps({"ok": False, "error": "Name a tool: solidworks-mcp call get_status"}))
+        return 2
+    try:
+        text = arguments or "{}"
+        if text.startswith("@"):
+            with open(text[1:], "r", encoding="utf-8-sig") as fh:
+                text = fh.read()
+        args = json.loads(text)
+        if not isinstance(args, dict):
+            raise ValueError("the arguments are one JSON object")
+    except (OSError, ValueError) as exc:
+        print(json.dumps({"ok": False, "error": f"Bad arguments: {exc}"}))
+        return 2
+    if _worker is not None:
+        try:  # a new process has no current part yet: the active document is the one meant
+            _worker.submit(lambda: _session.run_automated(_session.adopt_active)).result()
+        except Exception:  # noqa: BLE001 - the tool itself says what is missing
+            pass
+    try:
+        result = asyncio.run(mcp._tool_manager.call_tool(tool, args, convert_result=False))
+    except Exception as exc:  # noqa: BLE001
+        result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    sys.stdout.write(json.dumps(result, ensure_ascii=False, default=str) + "\n")
+    sys.stdout.flush()
+    return 0 if not isinstance(result, dict) or result.get("ok", True) else 1
+
+
 def main() -> None:
     """Entry point: run the MCP server over stdio, or the selftest with --selftest."""
     parser = argparse.ArgumentParser(prog="solidworks-mcp", description="MCP server for a running SolidWorks.")
     parser.add_argument("--selftest", action="store_true",
                         help="check this machine's SolidWorks with a few small parts, print a report and exit")
-    selftest = parser.parse_args().selftest
+    parser.add_argument("command", nargs="?", choices=["call"],
+                        help="call: run one tool without an AI and print its result as JSON")
+    parser.add_argument("tool", nargs="?", help="the tool to call (as listed by an MCP client)")
+    parser.add_argument("arguments", nargs="?", default="{}",
+                        help="the tool's arguments as one JSON object, or @file.json")
+    parser.add_argument("--by-person", action="store_true",
+                        help="with call: a person asked for this call (a panel button), so it is not held by "
+                             "the panel's Pause or Stop and needs no OK there")
+    options = parser.parse_args()
+    selftest = options.selftest
     try:
+        if options.command == "call":
+            sys.exit(_call_once(options.tool, options.arguments, options.by_person))
         if not selftest:
             mcp.run()
         elif _worker is None:

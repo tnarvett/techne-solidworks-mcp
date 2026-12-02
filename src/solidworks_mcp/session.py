@@ -179,6 +179,7 @@ class SolidWorksSession:
         self._to_wake = []     # (document, [(object, property)]) to switch back on after it
         self._guard_depth = 0  # inside automation()
         self._dim_restore = False  # automation() switched the dimension box off; back on after
+        self.last_changes = None  # what the last guarded call changed (0.22.0 step records)
 
     # --- connection -----------------------------------------------------------
 
@@ -433,6 +434,23 @@ class SolidWorksSession:
         out = [{**self._document_entry(d), "current": d.GetTitle() == current, "active": d.GetTitle() == active}
                for d in self._open_documents()]
         return {"ok": True, "count": len(out), "documents": out}
+
+    def current_title(self, active: bool = False) -> str | None:
+        """The current document's title (or SolidWorks' active one), for the step record. Never raises."""
+        try:
+            model = binding.wrap(self._sw.ActiveDoc, self._mod.IModelDoc2) if active else self._model
+            return model.GetTitle() if model is not None else None
+        except Exception:  # noqa: BLE001
+            return None
+
+    def adopt_active(self) -> str | None:
+        """Make SolidWorks' active document the current one when this session has none yet:
+        what a one-off call from the command line works on. Returns its title, or None."""
+        if self._model is None:
+            active = binding.wrap(self._ensure().ActiveDoc, self._mod.IModelDoc2)
+            if active is not None:
+                self._model = active
+        return self._model.GetTitle() if self._model is not None else None
 
     def activate_document(self, title: str) -> dict:
         """Make an open document current again by its title (list_documents),
@@ -4152,10 +4170,14 @@ class SolidWorksSession:
     def _run_guarded(self, fn, *args, **kwargs):
         self._reattach_if_gone()
         snapshot = self._history_snapshot()
+        self.last_changes = None
+        step = self._step_snapshot()
         busy = self._command_in_progress(True)
         try:
             with self._quiet_ui():
-                return fn(*args, **kwargs)
+                result = fn(*args, **kwargs)
+            self.last_changes = self._step_changes(step)
+            return result
         except SolidWorksError as exc:
             text = str(exc)
             if "(None)" in text or "returned None" in text:
@@ -4172,6 +4194,51 @@ class SolidWorksSession:
             raise
         finally:
             self._command_in_progress(busy)
+
+    # --- step records (0.22.0): what one call changed, so a panel can show it and undo it -----
+
+    def _step_snapshot(self):
+        """The current part's modelled features (id, name, type) and its equations, or None.
+        Never raises: a step record is a convenience, never a reason for a tool to fail."""
+        try:
+            if self._model is None or int(self._model.GetType()) != SW_DOC_PART:
+                return None
+            feats = [(int(f.GetID()), f.Name, f.GetTypeName2()) for f in self._history()]
+            eqmgr = self._equation_mgr()
+            eqs = [eqmgr.Equation(i) for i in range(eqmgr.GetCount())]
+            try:  # titles repeat (Part1 again after a restart): the SolidWorks process tells them apart
+                pid = int(self._sw.GetProcessID())
+            except Exception:  # noqa: BLE001
+                pid = None
+            return {"doc": self._model.GetTitle(), "pid": pid, "feats": feats, "eqs": eqs}
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _step_changes(self, before):
+        """What the call changed in the part, compared with `before` (a _step_snapshot):
+        features added, removed and renamed (matched by their id), and the equation list
+        before and after when it changed. None when nothing changed or it can't be told."""
+        if before is None:
+            return None
+        after = self._step_snapshot()
+        if after is None or after["doc"] != before["doc"]:
+            return None
+        old = {i: (n, t) for i, n, t in before["feats"]}
+        new = {i: (n, t) for i, n, t in after["feats"]}
+        added = [{"id": i, "name": n, "type": t} for i, n, t in after["feats"] if i not in old]
+        removed = [{"id": i, "name": n, "type": t} for i, n, t in before["feats"] if i not in new]
+        renamed = [{"id": i, "from": old[i][0], "to": new[i][0]} for i in new if i in old and old[i][0] != new[i][0]]
+        changes = {"doc": after["doc"], "pid": after.get("pid")}
+        if added:
+            changes["added"] = added
+        if removed:
+            changes["removed"] = removed
+        if renamed:
+            changes["renamed"] = renamed
+        if before["eqs"] != after["eqs"]:
+            changes["equations_before"] = before["eqs"]
+            changes["equations_after"] = after["eqs"]
+        return changes if len(changes) > 2 else None
 
     def _failure_context(self) -> str:
         """What SolidWorks holds at the moment a feature call came back empty.

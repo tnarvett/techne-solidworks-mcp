@@ -6,6 +6,7 @@ import math
 
 import pythoncom
 import win32com.client
+import win32com.client.dynamic
 
 from . import binding
 from .constants import SKETCH_STATUSES, SW_FULLY_CONSTRAINED
@@ -23,6 +24,12 @@ _RELATIONS = {
     "along_y": "sgALONGY3D", "along_z": "sgALONGZ3D",
 }
 _SEG_TYPES = {0: "line", 1: "arc", 2: "ellipse", 3: "spline", 4: "text", 5: "parabola"}
+# ISketchManager.FullyDefineSketch: swAutodimEntitiesAll, every relation (swConstraintType bits),
+# swAutodimSchemeBaseline, and the datum marks swAutodimMarkHorizontalDatum | swAutodimMarkVerticalDatum
+_AUTODIM_ALL = 1
+_AUTODIM_ALL_RELATIONS = 1023
+_AUTODIM_BASELINE = 1
+_AUTODIM_MARK_HV_DATUM = 6
 
 
 def normalize_sketch_items(items) -> list:
@@ -342,10 +349,24 @@ class Sketch:
                 "drive_with": f'set_dimension("{full}", ...) or set_equation(\'"{full}" = "GlobalVar"\')'}
 
     def sketch_fully_define(self, sketch: str) -> dict:
+        """Relations, then dimensions from the origin (baseline), as Tools > Fully Define Sketch.
+
+        Until 0.23.0 it passed no datum: SolidWorks then dimensioned the entities to each other
+        only, so a sketch away from the origin stayed under defined (verified on 2026 SP5.2). The
+        origin, selected with the horizontal and vertical datum marks, is the datum now; the
+        datum arguments go as empty dispatches, which the early-bound wrapper refuses."""
         sk, active, _ = self._open(sketch=sketch)
+        model = self.s._model
         try:
-            result = sk.FullyDefineSketch(True, True, 1023, True, 1, None, 1, None, 1, 1)
+            model.ClearSelection2(True)
+            self.c.ext(model).SelectByID2("Point1@Origin", "EXTSKETCHPOINT", 0, 0, 0, False,
+                                          _AUTODIM_MARK_HV_DATUM, None, 0)
+            late = win32com.client.dynamic.Dispatch(model.SketchManager._oleobj_)
+            nothing = win32com.client.VARIANT(pythoncom.VT_DISPATCH, None)
+            result = late.FullyDefineSketch(_AUTODIM_ALL, True, _AUTODIM_ALL_RELATIONS, True, _AUTODIM_BASELINE, nothing,
+                                            _AUTODIM_BASELINE, nothing, 1, 1)
         finally:
+            model.ClearSelection2(True)
             self._close(sk)
         sketch_obj, status = self._status(sketch)
         return {"ok": True, "sketch": sketch, "result": result, **status}

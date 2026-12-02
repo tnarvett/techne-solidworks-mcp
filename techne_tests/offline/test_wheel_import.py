@@ -52,4 +52,5 @@ def test_wheel_lists_all_tools():
     src_init = open(os.path.join(HERE, "..", "..", "src", "solidworks_mcp", "__init__.py"), encoding="utf-8").read()
     assert solidworks_mcp.__version__ in src_init
     assert {"run_api_script", "topology_study", "topology_verify", "split_line", "sim_static"} <= names
-    assert len(tools) == 143
+    assert len(tools) == 157  # 0.22.0: + get_selection, point_at, ask_user, show_user, undo_steps, undo_to, solidworks_session; 0.23.0: + finish_sketches, name_and_sort, fill_properties, make_parametric, check_part, list_shortcuts, save_shortcut
+    assert {"get_selection", "ask_user", "undo_steps", "solidworks_session"} <= names

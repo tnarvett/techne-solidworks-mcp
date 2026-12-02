@@ -11,11 +11,13 @@ import sys
 import time
 import uuid
 
-from . import binding, ext_audit, telemetry
+from . import binding, ext_audit, panel, telemetry
 from .ext_core import Core
 from .ext_eval import Evaluate
 from .ext_features import Features
 from .ext_mesh import Mesh
+from .ext_people import People
+from .ext_tidy import Tidy
 from .ext_sketch import Sketch
 from .ext_topology import Topology
 
@@ -35,6 +37,8 @@ def register(mcp, call, session, worker, failure):
     evaluate = Evaluate(core)
     sim = Topology(core)
     mesh_tools = Mesh(core)
+    people = People(core)
+    tidy = Tidy(core, sk_tools)
     jobs = {}
     tools = {}
 
@@ -54,6 +58,9 @@ def register(mcp, call, session, worker, failure):
     def start_job(name, fn, *args, **kwargs):
         if worker is None:
             return {"ok": False, "error": "Background jobs need Windows and SolidWorks."}
+        held = panel.gate(name)
+        if held is not None:
+            return held
         job = uuid.uuid4().hex[:8]
         call_id = telemetry.new_call_id()
         started = time.perf_counter()
@@ -76,6 +83,9 @@ def register(mcp, call, session, worker, failure):
     async def long_call(name, wait, fn, *args, **kwargs):
         if not wait:
             return start_job(name, fn, *args, **kwargs)
+        held = await asyncio.to_thread(panel.gate, name)
+        if held is not None:
+            return held
         if worker is None:
             return await run(name, fn, *args, **kwargs)
         call_id = telemetry.new_call_id()
@@ -625,6 +635,134 @@ def register(mcp, call, session, worker, failure):
         to classify them. About 2 s per mesh part: on assemblies over ~50 parts pass wait=False and
         poll job_status."""
         return await long_call("audit_assembly", wait, _audit, threshold_faces, open_parts)
+
+    # ------------------------------------------------------------------ working with a person (0.22.0)
+
+    async def no_com(name, fn, *args):
+        """A tool that needs no SolidWorks (the panel's mailbox): runs off the COM thread, logged."""
+        call_id = telemetry.new_call_id()
+        start = time.perf_counter()
+        named = telemetry.brief_args(fn, args, {})
+        try:
+            result = await asyncio.to_thread(fn, *args)
+        except Exception as exc:  # noqa: BLE001
+            result = failure(exc)
+        telemetry.stamp(result, call_id)
+        telemetry.log_call(name, result, (time.perf_counter() - start) * 1000.0, call_id, named,
+                           {"say": telemetry.say(name, named, bool(result.get("ok", True)))})
+        return result
+
+    @tool
+    async def get_selection() -> dict:
+        """What the person has selected in SolidWorks right now: each item's type (face, edge,
+        vertex, plane, feature, sketch segment, component, dimension), the point they clicked (mm),
+        its feature, size facts (area, diameter, normal) and a `spec` any tool takes as an entity.
+        Use it when the person says "this face" or "the selected edge"."""
+        return await run("get_selection", people.get_selection)
+
+    @tool(extra=ENTITY_SPECS)
+    async def point_at(items: list, zoom: bool = True, note: str | None = None) -> dict:
+        """Select entities in SolidWorks and zoom to them, so the person sees exactly what you
+        mean ("this face?"). note: a line shown with it in the panel, if one is open."""
+        result = await run("point_at", people.point_at, items, zoom, note)
+        if note and result.get("ok"):
+            await asyncio.to_thread(panel.show, note, "", items)
+        return result
+
+    @tool
+    async def ask_user(question: str, choices: list | None = None, pick: str | None = None,
+                       timeout_s: float = 300) -> dict:
+        """Ask the person a question in the panel inside SolidWorks and wait for the answer.
+        choices: buttons to show. pick: 'face' | 'edge' | 'vertex' | 'feature' | 'any' to let them
+        answer by clicking in the model; the answer then has `picked` with a `spec` for any tool.
+        With no panel open it answers at once (answered: false): ask in the chat instead."""
+        return await no_com("ask_user", panel.ask, question, choices, pick, timeout_s)
+
+    @tool
+    async def show_user(title: str, text: str = "", items: list | None = None) -> dict:
+        """Show the person a short note in the panel (a plan, a result, a warning). Does not wait.
+        items: entity specs to point at with it."""
+        return await no_com("show_user", panel.show, title, text, items)
+
+    @tool
+    async def undo_steps(count: int = 1) -> dict:
+        """Undo your last `count` steps in the active part: deletes the features they added,
+        renames back what they renamed and puts the equations back. A step that deleted a
+        feature can't be reversed here (restore a checkpoint). Asks the person first when a
+        panel is open."""
+        return await run("undo_steps", people.undo_steps, count)
+
+    @tool
+    async def undo_to(call_id: str) -> dict:
+        """Undo every step in the active part back to and including the call with this call_id."""
+        return await run("undo_to", people.undo_to, call_id)
+
+    @tool
+    async def solidworks_session(action: str = "instances", addin: str | None = None) -> dict:
+        """SolidWorks itself. instances: every running SLDWORKS.exe (pid, start, window) and which one
+        these tools use. load_addin / unload_addin: an add-in by its DLL path. addin_loaded: whether
+        the add-in with this CLSID is running. close / restart: refused while any document has
+        unsaved changes; restart starts SolidWorks again outside this process."""
+        return await run("solidworks_session", people.solidworks_session, action, addin)
+
+    # ------------------------------------------------------------------ tidy-up (0.23.0)
+
+    @tool
+    async def finish_sketches(preview: bool = True, only_selected: bool = False, round_odd: bool = False) -> dict:
+        """Fully define the active part's sketches that can still move: relations first, then
+        dimensions from the sketch origin. only_selected: just the sketch of what is selected.
+        round_odd: driving dimensions a hair off a whole number (24.97) become it (25).
+        preview=True (the default) only lists what would change (`plan`); call again with
+        preview=False to do it (`done`, `summary`)."""
+        return await run("finish_sketches", tidy.finish_sketches, preview, only_selected, round_odd)
+
+    @tool
+    async def name_and_sort(preview: bool = True, planes: bool = True, features: bool = True, dimensions: bool = True,
+                            folders: bool = False, properties: bool = False, components: bool = True,
+                            style: str = "short") -> dict:
+        """Name what SolidWorks named by number in the active part: features for what they are
+        (Boss_12, Hole_D10, Fillet_R3), sketches after the feature they make (SK_Hole_D10), planes
+        and axes after what they locate (PL_Boss_12), key dimensions (Depth, Dia, Radius).
+        Names someone chose stay. style: 'short' or 'descriptive' ('Hole Ø10'). properties also
+        fills empty file properties. preview=True (the default) lists the renames (`plan`)."""
+        return await run("name_and_sort", tidy.name_and_sort, preview, planes, features, dimensions, folders,
+                         properties, components, style)
+
+    @tool
+    async def fill_properties(preview: bool = True, what: str = "properties", drawn_by: str = "") -> dict:
+        """Fill the active part's empty file properties a drawing and a BOM read: PartNo,
+        Description, Material and Weight (linked, so they follow the part), DrawnBy, DrawnDate.
+        Filled ones stay. what='variables' does make_parametric. preview=True (the default) lists them."""
+        return await run("fill_properties", tidy.fill_properties, preview, what, drawn_by)
+
+    @tool
+    async def make_parametric(preview: bool = True) -> dict:
+        """Turn the active part's driving dimensions that no equation sets into global variables
+        ("Boss_12_D1" = 12) linked to them, then a change test: every new variable 2 % bigger,
+        rebuild, put back. preview=True (the default) lists them (`plan`)."""
+        return await run("make_parametric", tidy.make_parametric, preview)
+
+    @tool
+    async def check_part() -> dict:
+        """Check the active part: rebuild errors, sketches not fully defined, material, a geometry
+        check, equations that resolve, sizes without a global variable, a change test (global
+        variables 2 % bigger, rebuilt, put back) and whether it is saved. `checks` [{name, ok, detail}]."""
+        return await run("check_part", tidy.check_part)
+
+    @tool
+    async def list_shortcuts() -> dict:
+        """Saved shortcuts (sequences of tool calls a person runs again) and drafts waiting to be
+        added, from Documents\\Techne\\shortcuts."""
+        return await no_com("list_shortcuts", tidy.list_shortcuts)
+
+    @tool
+    async def save_shortcut(name: str, steps: list, description: str = "") -> dict:
+        """Save a sequence of tool calls as a draft shortcut a person can add and run again
+        without an AI. steps: [{tool, args, say}], say being one plain line for the person
+        ('Fillet the outside edges R2'). It lands in drafts: the person adds or drops it."""
+        known = set(tools) | {t.name for t in mcp._tool_manager.list_tools()}
+        return await no_com("save_shortcut", lambda n, st, d: tidy.save_shortcut(n, st, d, known), name, steps,
+                            description)
 
     # ------------------------------------------------------------------ mesh
 

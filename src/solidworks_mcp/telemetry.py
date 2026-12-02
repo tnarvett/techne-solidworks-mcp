@@ -387,3 +387,90 @@ def summary(last: int = 1000) -> dict:
                        "logged twice (halve those counts) and run_api_script was not logged at all.")
     out["research"] = observations_summary()
     return out
+
+
+# --- plain words for a step (0.22.0): what a person watching the panel reads ----------------
+
+_SAY = {
+    "new_part": "Started a new part",
+    "new_assembly": "Started a new assembly",
+    "open_part": "Opened {path}",
+    "open_assembly": "Opened {path}",
+    "save_part": "Saved the part",
+    "close_part": "Closed the document",
+    "add_sketch": "Started a sketch on {plane}",
+    "sketch_entities": "Drew in {sketch}",
+    "sketch_relation": "Added a {relation} relation",
+    "sketch_dimension": "Dimensioned {sketch}",
+    "sketch_fully_define": "Fully defined {sketch}",
+    "add_box": "Made a block {width_mm} × {height_mm} × {depth_mm} mm",
+    "add_cylinder": "Made a cylinder Ø{diameter_mm} × {height_mm} mm",
+    "extrude": "Extruded {sketch}",
+    "extrude_sketch": "Extruded {sketch}",
+    "revolve": "Revolved {sketch}",
+    "cut_sketch": "Cut with {sketch}",
+    "add_hole": "Cut a Ø{diameter_mm} mm hole",
+    "add_hole_on_face": "Cut a Ø{diameter_mm} mm hole",
+    "add_hole_wizard": "Made a hole with the Hole Wizard",
+    "add_fillet": "Rounded edges R{radius_mm}",
+    "add_chamfer": "Chamfered edges {distance_mm} mm",
+    "add_linear_pattern": "Patterned {feature}",
+    "add_circular_pattern": "Patterned {feature} around an axis",
+    "add_mirror": "Mirrored about {plane}",
+    "add_plane": "Made a plane",
+    "rename_feature": "Renamed {name} to {new_name}",
+    "set_dimension": "Set {name} to {value}",
+    "set_equation": "Set {name} = {value}",
+    "set_equations": "Updated the equations",
+    "delete_feature": "Deleted {name}",
+    "suppress_feature": "Suppressed {name}",
+    "set_material": "Set the material to {material}",
+    "custom_properties": "Updated the file properties",
+    "checkpoint": "Saved checkpoint {name}",
+    "restore_checkpoint": "Went back to checkpoint {name}",
+    "rebuild": "Rebuilt",
+    "rebuild_report": "Checked the rebuild",
+    "measure": "Measured",
+    "get_mass_properties": "Read the mass properties",
+    "export": "Exported to {path}",
+    "screenshot": "Took a picture of the model",
+    "run_api_script": "Ran a script",
+    "call_api": "Called {member}",
+    "select_entities": "Selected",
+    "point_at": "Pointed at something in the model",
+    "ask_user": "Asked you: {question}",
+    "show_user": "Showed you: {title}",
+    "undo_steps": "Undid {count} step(s)",
+    "undo_to": "Undid back to {call_id}",
+    "list_shortcuts": "Listed the shortcuts",
+    "save_shortcut": "Saved the shortcut {name}",
+    "finish_sketches": "Finished the sketches",
+    "name_and_sort": "Named and sorted the tree",
+    "fill_properties": "Filled the part's properties",
+    "make_parametric": "Made key sizes into variables",
+    "check_part": "Checked the part",
+    "sim_static": "Ran a static study",
+    "sim_frequency": "Ran a frequency study",
+    "topology_study": "Started a topology study",
+}
+
+
+def say(tool: str, args: dict | None = None, ok: bool = True) -> str:
+    """One short sentence for a step, from the tool and its (shortened) arguments."""
+    text = _SAY.get(tool)
+    if text:
+        try:
+            values = {k: (v if not isinstance(v, (dict, list)) else "…") for k, v in (args or {}).items()}
+
+            class _Missing(dict):
+                def __missing__(self, key):
+                    return "…"
+            text = text.format_map(_Missing(values))
+        except (ValueError, IndexError):
+            pass
+    else:
+        text = tool.replace("_", " ").capitalize()
+    text = text.replace(" … ", " ").replace("…", "").strip() or tool
+    if (args or {}).get("preview") is True:  # the tidy-up tools look first and change nothing
+        text = "Looked at what this would do: " + text[:1].lower() + text[1:]
+    return text if ok else f"{text} (failed)"
