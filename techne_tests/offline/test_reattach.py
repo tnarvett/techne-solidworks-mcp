@@ -52,3 +52,18 @@ def test_run_api_script_path_reattaches_first(monkeypatch):
     s, calls = _fake_session(monkeypatch)
     out = s.run_automated(lambda: "ran")
     assert out == "ran" and calls == ["connect"]
+
+
+class _ClosedDoc:
+    def GetType(self):
+        raise _Gone(-2147417848)  # "The object invoked has disconnected from its clients"
+
+
+def test_a_document_closed_in_solidworks_is_let_go_and_said_once(monkeypatch):
+    s, calls = _fake_session(monkeypatch)
+    s._sw = types.SimpleNamespace(CommandInProgress=False)  # SolidWorks itself is fine
+    s._model = _ClosedDoc()
+    s._reattach_if_gone()
+    assert calls == [] and s._model is None
+    assert "was closed in SolidWorks" in s._no_document()
+    assert s._no_document().startswith("No active document")

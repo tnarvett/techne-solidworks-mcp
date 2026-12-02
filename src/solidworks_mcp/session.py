@@ -266,7 +266,7 @@ class SolidWorksSession:
                 self._quiet(model)
             return model
         if self._model is None:
-            raise SolidWorksError("No active document. Call 'new_part' or 'new_assembly' first.")
+            raise SolidWorksError(self._no_document())
         title = self._model.GetTitle()
         active = binding.wrap(self._sw.ActiveDoc, self._mod.IModelDoc2)
         if active is None or active.GetTitle() != title:
@@ -286,8 +286,15 @@ class SolidWorksSession:
         """The current document as it is, without making it SolidWorks' active one:
         enough to read it (features, dimensions, faces, mass properties)."""
         if self._model is None:
-            raise SolidWorksError("No active document. Call 'new_part' or 'new_assembly' first.")
+            raise SolidWorksError(self._no_document())
         return self._model
+
+    def _no_document(self) -> str:
+        if getattr(self, "_model_closed", False):
+            self._model_closed = False  # said once
+            return ("The document these tools were working on was closed in SolidWorks. "
+                    "list_documents shows what is open: activate_document picks one, open_part opens one.")
+        return "No active document. Call 'new_part' or 'new_assembly' first."
 
     @contextlib.contextmanager
     def _writing(self):
@@ -4290,6 +4297,16 @@ class SolidWorksSession:
                 return  # some other trouble: the call itself reports it
             self._sw = self._model = None
             self.connect()
+            return
+        # 0.23.0: SolidWorks is fine but the current document was closed in it (by the person, or
+        # by another client): its link answers "disconnected" and every call, get_status too, failed
+        if self._model is not None:
+            try:
+                self._model.GetType()
+            except pythoncom.com_error as exc:
+                if getattr(exc, "hresult", None) in self._GONE_HRESULTS:
+                    self._model = None
+                    self._model_closed = True
 
     @contextlib.contextmanager
     def _quiet_ui(self):

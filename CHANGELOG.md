@@ -28,6 +28,10 @@ All notable changes to this project are documented here. This project follows
   the call ends.
 
 ### Fixed
+- A document closed in SolidWorks (by the person, or another client) left every call answering "The
+  object invoked has disconnected from its clients", `get_status` too, until Claude restarted. The
+  closed document is let go, and the next call that needs one says it was closed and how to pick
+  another.
 - `sketch_fully_define` left a sketch away from the origin under defined: it passed no datum, so
   SolidWorks dimensioned the entities only to each other. The origin is the datum now (selected with
   the horizontal and vertical datum marks). Verified on 2026 SP5.2.
